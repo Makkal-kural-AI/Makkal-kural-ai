@@ -3,3 +3,16 @@ gunicorn
 openai-whisper
 gTTS
 supabase>=2.0.0,<3
+streamlit>=1.40
+pandas
+streamlit-mic-recorder
+deep-translator
+openai-whisper
+SpeechRecognition
+PyAudio
+gTTS
+supabase>=2.0.0,<3
+folium
+streamlit-folium
+pygame
+
