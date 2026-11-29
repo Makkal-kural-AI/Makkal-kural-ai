@@ -33,6 +33,7 @@ from urllib.request import Request, urlopen
 
 import streamlit as st
 import database as _database
+from classifier import classify_complaint
 from custom_otp_component import otp_input
 from database import (
     database_configured,
@@ -79,6 +80,8 @@ MAX_AUDIO_BYTES = 15 * 1024 * 1024
 _WHISPER_LOCK = threading.Lock()  # the shared model is used by one request at a time
 
 COMPLAINT_CATEGORIES = ["Water Supply", "Garbage", "Road Damage", "Drainage", "Electricity", "Other"]
+# Default choice on the Submit form: the category is detected from the complaint text by classifier.py.
+AUTO_CATEGORY = "Auto-detect (recommended)"
 
 # Citizens may write names or phone numbers in the free-text description, so it
 # is hidden on the public page and its map. Admins always see it.
@@ -1054,7 +1057,7 @@ def render_submit() -> None:
     if st.session_state.pop("mka_clear_form", False):
         st.session_state["mka_description"] = ""
         st.session_state["mka_location_name"] = ""
-        st.session_state["mka_category"] = COMPLAINT_CATEGORIES[0]
+        st.session_state["mka_category"] = AUTO_CATEGORY
     st.session_state.setdefault("mka_description", "")
     st.session_state.setdefault("mka_location_name", "")
 
@@ -1131,7 +1134,7 @@ def render_submit() -> None:
 
     _render_voice_input()
 
-    category = st.selectbox("Category", COMPLAINT_CATEGORIES, key="mka_category")
+    category = st.selectbox("Category", [AUTO_CATEGORY] + COMPLAINT_CATEGORIES, key="mka_category")
     location_name = st.text_input(
         "Village / Area Name",
         placeholder="Type any area, town, or village (e.g., Velachery, Avadi, Madurai, Kanchipuram)",
@@ -1172,10 +1175,17 @@ def render_submit() -> None:
                 if english_text:
                     saved_text, original_for_db = english_text, original_text
 
+            final_category = category
+            if category == AUTO_CATEGORY:
+                # Classify the English text first, then the original Tamil text if that finds nothing.
+                final_category = classify_complaint(saved_text)
+                if final_category == "Other" and original_for_db:
+                    final_category = classify_complaint(original_for_db)
+
             trk_id = f"MKAI-{secrets.randbelow(900000) + 100000}"
             payload = {
                 "tracking_id": trk_id,
-                "category": category,
+                "category": final_category,
                 "description": saved_text,
                 "location": clean_loc or "Not provided",
                 "latitude": final_lat,
