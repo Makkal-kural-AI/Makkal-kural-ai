@@ -1070,6 +1070,85 @@ def _translate_to_english(text: str) -> str | None:
         return None
 
 
+PENDING_PREFIX = "[Translation pending] "
+
+# Tamil words typed in English letters. One STRONG word is enough.
+_STRONG = {
+    "illa", "illai", "illae", "varala", "varla", "varavillai", "iruku", "irukku",
+    "irukkirathu", "thanni", "thanneer", "kuppai", "saakadai", "sakkadai",
+    "romba", "pannunga", "pannala", "eriyala", "eriyavillai",
+    "odanju", "udanju", "aaguthu", "aagudhu", "pakkathula", "enga", "engal",
+}
+# These can also be parts of names, so two different ones are needed.
+_WEEK = {
+    "theru", "veedu", "veetla", "naal", "naala", "vilakku", "mosama",
+    "pochu", "aachu", "seri", "la", "oru", "rendu", "moonu", "vandi",
+}
+
+
+def looks_tanglish(text: str) -> bool:
+    words = set(re.findall(r"[a-z]+", (text or "").lower()))
+    return bool(words & _STRONG) or len(words & _WEEK) >= 2
+
+
+def detect_language(text: str) -> str:
+    """'ta' (Tamil script), 'ta-Latn' (Tanglish) or 'en' (everything else)."""
+    if _has_tamil(text):
+        return "ta"
+    return "ta-Latn" if looks_tanglish(text) else "en"
+
+
+def is_good_english(result: str | None, source: str) -> bool:
+    """Reject empty, untranslated or still-Tamil results."""
+    if not result or not result.strip() or _has_tamil(result):
+        return False
+    if " ".join(result.split()).casefold() == " ".join(source.split()).casefold():
+        return False
+    return not looks_tanglish(result)
+
+
+def render_english_review(text: str, translate) -> str:
+    """Show an editable English box for Tamil / Tanglish text.
+
+    `translate` is a function: text -> English string or None.
+    Returns the English in the box ("" if there is none or it is not needed).
+    """
+    source = (text or "").strip()
+    if not source or detect_language(source) == "en":
+        return ""
+
+    # One box per source text, so a changed complaint gets a fresh translation.
+    key = "mka_english_" + hashlib.sha256(source.encode("utf-8")).hexdigest()[:16]
+    if not st.session_state.get(key):
+        result = translate(source)
+        if is_good_english(result, source):
+            st.session_state[key] = result.strip()
+
+    english = st.text_area(
+        "🌐 English version (this is what gets saved; correct it if needed)",
+        key=key,
+    ).strip()
+    if not english:
+        st.warning(
+            "Automatic translation did not work. Type the English here, or submit "
+            "now and the complaint will be marked as translation pending."
+        )
+    return english
+
+
+def prepare_for_saving(text: str, english: str) -> tuple[str, str | None, str]:
+    """Return (description to save, original to keep or None, language code)."""
+    original = (text or "").strip()
+    language = detect_language(original)
+    if language == "en":
+        return original, None, language
+
+    english = (english or "").strip()
+    if english and not _has_tamil(english):
+        return english, original, language
+    return PENDING_PREFIX + original, original, language
+
+
 def _save_original_text(tracking_id: str, original: str, language: str = "ta") -> bool:
     """Store the spoken/typed original beside the English text (needs two optional columns)."""
     try:
@@ -1194,16 +1273,7 @@ def render_submit() -> None:
         key="mka_description",
         help="Type your complaint, or use the microphone above and edit the recognised text here.",
     )
-    if _has_tamil(description):
-        preview = _translate_to_english(description)
-        if preview:
-            st.caption("🌐 English version (saved with your complaint): " + preview.replace("$", "\\$"))
-        else:
-            reason = st.session_state.get("mka_translate_error")
-            st.caption(
-                "🌐 English translation is unavailable right now. Your complaint will be saved as written."
-                + (f" (reason: {reason})" if reason else "")
-            )
+    english_version = render_english_review(description, _translate_to_english)
 
     if st.button("Submit Complaint", type="primary", use_container_width=True, key="mka_submit_button"):
         if not description.strip():
@@ -1216,16 +1286,11 @@ def render_submit() -> None:
                 if auto_lat is not None and auto_lon is not None:
                     final_lat, final_lon = auto_lat, auto_lon
 
-            original_text = description.strip()
-            saved_text, original_for_db = original_text, None
-            if _has_tamil(original_text):
-                english_text = _translate_to_english(original_text)
-                if english_text:
-                    saved_text, original_for_db = english_text, original_text
+            saved_text, original_for_db, language = prepare_for_saving(description, english_version)
 
             final_category = category
             if category == AUTO_CATEGORY:
-                # Classify the English text first, then the original Tamil text if that finds nothing.
+                # Classify the English text first, then the Tamil / Tanglish original if that finds nothing.
                 final_category = classify_complaint(saved_text)
                 if final_category == "Other" and original_for_db:
                     final_category = classify_complaint(original_for_db)
@@ -1241,9 +1306,9 @@ def render_submit() -> None:
                 "status": "Submitted",
             }
             if save_complaint(payload):
-                if original_for_db and not _save_original_text(trk_id, original_for_db):
+                if original_for_db and not _save_original_text(trk_id, original_for_db, language):
                     st.session_state["mka_submit_warning"] = (
-                        "The English text was saved, but the Tamil original could not be stored. "
+                        "The complaint was saved, but the Tamil / Tanglish original could not be stored. "
                         "Add the columns description_original and original_language to the complaints table."
                     )
                 coord_msg = (
@@ -1527,7 +1592,7 @@ def _render_update_form(selected: dict) -> None:
         f"&nbsp;·&nbsp; <b>Coordinates:</b> {_esc(coords)} &nbsp;·&nbsp; <b>Reported:</b> {_esc(_date_label(selected, True))}</div>"
         f'<div style="font-size:14px;margin-top:8px;color:#0f172a">{_esc(selected["_description"]) or "No description provided."}</div>'
         + (
-            f'<div style="font-size:13px;margin-top:6px;color:#475569"><b>Original (Tamil):</b> {_esc(selected["_description_original"])}</div>'
+            f'<div style="font-size:13px;margin-top:6px;color:#475569"><b>Original (Tamil / Tanglish):</b> {_esc(selected["_description_original"])}</div>'
             if selected.get("_description_original")
             else ""
         )
