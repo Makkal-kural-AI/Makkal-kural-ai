@@ -1171,6 +1171,26 @@ def _save_original_text(tracking_id: str, original: str, language: str = "ta") -
         return False
 
 
+def _detect_category(description: str, english: str = "") -> str | None:
+    """Preview of the category that Auto-detect will pick (same order as on submit).
+
+    English text is tried first, then the Tamil / Tanglish original.
+    Returns None when nothing has been typed yet.
+    """
+    original = _text(description)
+    if not original:
+        return None
+    if not english and detect_language(original) != "en":
+        key = "mka_english_" + hashlib.sha256(original.encode("utf-8")).hexdigest()[:16]
+        english = _text(st.session_state.get(key))
+    category = "Other"
+    if english:
+        category = classify_complaint(english)
+    if category == "Other":
+        category = classify_complaint(original)
+    return category
+
+
 # --------------------------------------------------------------------------
 # Citizen pages
 # --------------------------------------------------------------------------
@@ -1259,7 +1279,20 @@ def render_submit() -> None:
                 unsafe_allow_html=True,
             )
 
-    category = st.selectbox("Category", [AUTO_CATEGORY] + COMPLAINT_CATEGORIES, key="mka_category")
+    # The dropdown text itself shows the detected category, e.g. "Auto-detect (recommended) → Garbage".
+    detected_now = _detect_category(st.session_state.get("mka_description", ""))
+
+    def _category_label(option: str) -> str:
+        if option == AUTO_CATEGORY and detected_now:
+            return f"{AUTO_CATEGORY} → {detected_now}"
+        return option
+
+    category = st.selectbox(
+        "Category",
+        [AUTO_CATEGORY] + COMPLAINT_CATEGORIES,
+        key="mka_category",
+        format_func=_category_label,
+    )
 
     # Mandatory field: custom label so the red star stays red in dark and light mode.
     st.markdown(
@@ -1280,9 +1313,20 @@ def render_submit() -> None:
         "Complaint Details",
         height=150,
         key="mka_description",
-        help="Type your complaint, or use the microphone above and edit the recognised text here.",
+        help="Type your complaint, or use the microphone above and edit the recognised text here. "
+        "Press Ctrl+Enter or click outside the box to see the detected category.",
     )
     english_version = render_english_review(description, _translate_to_english)
+
+    # Live preview of the category (updates as soon as the complaint text is entered).
+    if category == AUTO_CATEGORY:
+        preview = _detect_category(description, english_version)
+        if preview:
+            st.markdown(
+                f'<div class="mka-loc-banner">🔍 Detected category: '
+                f'<span class="mka-loc-place">{_esc(preview)}</span></div>',
+                unsafe_allow_html=True,
+            )
 
     if st.button("Submit Complaint", type="primary", use_container_width=True, key="mka_submit_button"):
         if not location_name.strip():
