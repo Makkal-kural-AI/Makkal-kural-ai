@@ -1304,8 +1304,9 @@ def render_public() -> None:
         else:
             st.info("No complaints match your search or filters.")
     with right:
-        st.markdown(_legend_html(), unsafe_allow_html=True)
-        show_map(filtered, height=520, key="public_map", show_description=PUBLIC_SHOW_DESCRIPTION)
+        if st.toggle("🗺️ Show Map", value=False, key="pub_show_map"):
+            st.markdown(_legend_html(), unsafe_allow_html=True)
+            show_map(filtered, height=520, key="public_map", show_description=PUBLIC_SHOW_DESCRIPTION)
 
 
 # --------------------------------------------------------------------------
@@ -1561,5 +1562,6 @@ def render_admin() -> None:
         st.info("No complaints found.")
 
     st.markdown('<div class="mka-section">🗺️ Complaint Map</div>', unsafe_allow_html=True)
-    st.markdown(_legend_html(), unsafe_allow_html=True)
-    show_map(records, height=450, key="admin_map", show_description=True)
+    if st.toggle("🗺️ Show Map", value=False, key="admin_show_map"):
+        st.markdown(_legend_html(), unsafe_allow_html=True)
+        show_map(records, height=450, key="admin_map", show_description=True)
