@@ -358,7 +358,7 @@ def _matches(record: dict, needle: str, include_description: bool) -> bool:
 
 
 def _esc(value) -> str:
-    return html.escape(str(value)).replace("$", "$")
+    return html.escape(str(value)).replace("$", "&#36;")
 
 
 def _shorten(text: str, limit: int) -> str:
@@ -893,14 +893,23 @@ def _whisper_model_name() -> str:
 
 @st.cache_resource(show_spinner=False)
 def _load_whisper_model(name: str):
-    """Load the local Whisper model once per server process (CPU only)."""
+    """Load the local Whisper model once per server process (CPU only).
+
+    The model weights are downloaded for free from the Whisper release files
+    the first time (the Dockerfile pre-downloads them at build time).
+    """
     import whisper
 
     return whisper.load_model(name, device="cpu")
 
 
 def _transcribe_local_whisper(audio_file, whisper_lang: str) -> str | None:
-    """Transcribe a recording with Whisper running on this server."""
+    """Transcribe a recording with Whisper running on this server.
+
+    No OpenAI API, API key or network call is used for transcription. The
+    audio is written to a temporary file that is always deleted afterwards, and
+    only the resulting text is placed in the form.
+    """
     if audio_file is None:
         return None
 
@@ -913,7 +922,7 @@ def _transcribe_local_whisper(audio_file, whisper_lang: str) -> str | None:
         return None
 
     try:
-        import whisper  # noqa: F401
+        import whisper  # noqa: F401  (checks the package is installed)
     except ImportError:
         st.error("Local Whisper is not installed on the server. Add 'openai-whisper' to requirements.txt.")
         return None
@@ -937,6 +946,7 @@ def _transcribe_local_whisper(audio_file, whisper_lang: str) -> str | None:
     except MemoryError:
         st.error("The server ran out of memory while processing audio. Please type your complaint instead.")
     except Exception as exc:
+        # Only the error type is shown, never internal details.
         st.error(f"Voice processing failed ({type(exc).__name__}). Please try again or type your complaint.")
     finally:
         if temp_path and os.path.exists(temp_path):
@@ -965,7 +975,10 @@ def _render_voice_input() -> None:
                 "You can use the recording option below or type your complaint."
             )
         else:
-            
+            st.caption(
+                "Tap the microphone, allow microphone access if asked, speak, then tap Stop. "
+                "Your words are added to the Complaint Details box below."
+            )
             spoken = speech_to_text(
                 language=lang["browser"],
                 start_prompt="🎙️ Tap to speak",
@@ -977,7 +990,7 @@ def _render_voice_input() -> None:
             if spoken:
                 _append_description(spoken)
                 st.success("Voice converted to text and added to Complaint Details below. You can edit it before submitting.")
-            
+
         with st.expander("Voice not working? Record here and convert it on the server (local Whisper)"):
             st.caption(
                 "Free local speech recognition (no API key). Tamil accuracy with the small model is limited, "
@@ -985,6 +998,7 @@ def _render_voice_input() -> None:
             )
             audio_file = st.audio_input("Record your complaint", key="mka_voice_audio")
             if audio_file is not None:
+                # Streamlit reruns often; only transcribe each new recording once.
                 signature = hashlib.sha256(audio_file.getvalue()).hexdigest() + lang["whisper"]
                 if st.session_state.get("mka_whisper_signature") != signature:
                     st.session_state["mka_whisper_signature"] = signature
@@ -1226,7 +1240,10 @@ def render_public() -> None:
 
     left, right = st.columns([5, 7])
     with left:
-        st.markdown('<div class="mka-card-head" style="color:#fff">Recent Complaints Table</div>', unsafe_allow_html=True)
+        st.markdown(
+            '<div class="mka-card-head" style="color:#fff">Recent Complaints Table</div>',
+            unsafe_allow_html=True,
+        )
         if filtered:
             st.markdown(_public_table_html(filtered), unsafe_allow_html=True)
             if len(filtered) > PUBLIC_TABLE_ROWS:
@@ -1394,7 +1411,7 @@ def _render_update_form(selected: dict) -> None:
         '<div class="mka-card">'
         f'<div class="mka-card-head"><span>{_esc(tid)} · {_esc(selected["_category"])}</span>{_pill(selected)}</div>'
         f'<div style="font-size:13px;color:#334155"><b>Location:</b> {_esc(selected["_location"])} '
-        f" ·  <b>Coordinates:</b> {_esc(coords)}  ·  <b>Reported:</b> {_esc(_date_label(selected, True))}</div>"
+        f"&nbsp;·&nbsp; <b>Coordinates:</b> {_esc(coords)} &nbsp;·&nbsp; <b>Reported:</b> {_esc(_date_label(selected, True))}</div>"
         f'<div style="font-size:14px;margin-top:8px;color:#0f172a">{_esc(selected["_description"]) or "No description provided."}</div>'
         "</div>",
         unsafe_allow_html=True,
