@@ -1022,12 +1022,28 @@ def _has_tamil(text: str) -> bool:
     return bool(_TAMIL_RE.search(text or ""))
 
 
+def _translate_via_google_endpoint(text: str) -> str:
+    """Backup route using only the standard library (free, no API key)."""
+    url = (
+        "https://translate.googleapis.com/translate_a/single"
+        "?client=gtx&sl=auto&tl=en&dt=t&q=" + quote(text)
+    )
+    req = Request(url, headers={"User-Agent": "Mozilla/5.0"})
+    with urlopen(req, timeout=8) as resp:
+        data = json.loads(resp.read().decode("utf-8"))
+    return _text("".join(part[0] for part in (data[0] or []) if part and part[0]))
+
+
 @st.cache_data(ttl=3600, show_spinner=False, max_entries=256)
 def _translate_cached(text: str) -> str:
     """Raises on failure so a failed attempt is never cached."""
-    from deep_translator import GoogleTranslator  # free wrapper, no API key
+    text = text[:4500]
+    try:
+        from deep_translator import GoogleTranslator  # free wrapper, no API key
 
-    result = _text(GoogleTranslator(source="auto", target="en").translate(text[:4500]))
+        result = _text(GoogleTranslator(source="auto", target="en").translate(text))
+    except Exception:
+        result = _translate_via_google_endpoint(text)
     if not result:
         raise ValueError("empty translation")
     return result
@@ -1039,8 +1055,11 @@ def _translate_to_english(text: str) -> str | None:
     if not cleaned:
         return None
     try:
-        return _translate_cached(cleaned)
-    except Exception:
+        result = _translate_cached(cleaned)
+        st.session_state.pop("mka_translate_error", None)
+        return result
+    except Exception as exc:
+        st.session_state["mka_translate_error"] = type(exc).__name__
         return None
 
 
@@ -1173,7 +1192,11 @@ def render_submit() -> None:
         if preview:
             st.caption("🌐 English version (saved with your complaint): " + preview.replace("$", "\\$"))
         else:
-            st.caption("🌐 English translation is unavailable right now. Your complaint will be saved as written.")
+            reason = st.session_state.get("mka_translate_error")
+            st.caption(
+                "🌐 English translation is unavailable right now. Your complaint will be saved as written."
+                + (f" (reason: {reason})" if reason else "")
+            )
 
     if st.button("Submit Complaint", type="primary", use_container_width=True, key="mka_submit_button"):
         if not description.strip():
