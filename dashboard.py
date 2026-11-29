@@ -1188,13 +1188,6 @@ def render_submit() -> None:
     st.session_state.setdefault("mka_description", "")
     st.session_state.setdefault("mka_location_name", "")
 
-    flash = st.session_state.pop("mka_submit_flash", None)
-    if flash:
-        st.success(flash)
-    flash_warning = st.session_state.pop("mka_submit_warning", None)
-    if flash_warning:
-        st.warning(flash_warning)
-
     current_loc_text = _text(st.session_state.get("mka_location_name"))
     typed_lat, typed_lon = resolve_coordinates(current_loc_text) if current_loc_text else (None, None)
 
@@ -1306,6 +1299,7 @@ def render_submit() -> None:
                 "status": "Submitted",
             }
             if save_complaint(payload):
+                st.session_state.pop("mka_submit_warning", None)
                 if original_for_db and not _save_original_text(trk_id, original_for_db, language):
                     st.session_state["mka_submit_warning"] = (
                         "The complaint was saved, but the Tamil / Tanglish original could not be stored. "
@@ -1319,9 +1313,27 @@ def render_submit() -> None:
                 st.session_state["mka_submit_flash"] = (
                     f"Complaint registered successfully! Tracking ID: **{trk_id}**{coord_msg}"
                 )
+                st.session_state["mka_last_tracking_id"] = trk_id
                 st.session_state["mka_clear_form"] = True
                 st.session_state.pop("mka_map_clicked", None)
                 st.rerun()
+
+    # The confirmation stays right below the Submit button until the user closes it,
+    # so the Tracking ID can be noted down (the code box has a copy button).
+    flash = st.session_state.get("mka_submit_flash")
+    if flash:
+        st.success(flash)
+        last_id = st.session_state.get("mka_last_tracking_id")
+        if last_id:
+            st.caption("Your Tracking ID (tap the copy icon to copy it):")
+            st.code(last_id, language=None)
+        flash_warning = st.session_state.get("mka_submit_warning")
+        if flash_warning:
+            st.warning(flash_warning)
+        if st.button("✔ Got it, close", key="mka_submit_flash_close"):
+            for flash_key in ("mka_submit_flash", "mka_last_tracking_id", "mka_submit_warning"):
+                st.session_state.pop(flash_key, None)
+            st.rerun()
 
 
 def render_tracking() -> None:
