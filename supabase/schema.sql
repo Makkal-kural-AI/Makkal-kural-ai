@@ -13,8 +13,17 @@ create table if not exists public.complaints (
     district text,
     latitude double precision,
     longitude double precision,
-    resolution_note text
+    resolution_note text,
+    description_original text,
+    original_language text
 );
+
+-- For databases that already have the table: add the Tamil-original columns.
+-- (create table if not exists does not change an existing table.)
+alter table public.complaints
+    add column if not exists description_original text,
+    add column if not exists original_language text;
+
 create unique index if not exists complaints_source_id_unique on public.complaints(source_id) where source_id is not null;
 alter table public.complaints enable row level security;
 grant usage on schema public to service_role;
