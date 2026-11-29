@@ -748,6 +748,21 @@ def render_notifications_banner() -> None:
 # Maps
 # --------------------------------------------------------------------------
 
+GESTURE_CSS = "https://unpkg.com/leaflet-gesture-handling@1.2.2/dist/leaflet-gesture-handling.min.css"
+GESTURE_JS = "https://unpkg.com/leaflet-gesture-handling@1.2.2/dist/leaflet-gesture-handling.min.js"
+
+
+def _new_map(location, zoom_start: int):
+    """Folium map that doesn't hijack page scrolling.
+
+    Desktop: Ctrl + scroll to zoom. Phone: two fingers to move/zoom.
+    """
+    m = folium.Map(location=list(location), zoom_start=zoom_start, gestureHandling=True)
+    header = m.get_root().header
+    header.add_child(folium.CssLink(GESTURE_CSS))
+    header.add_child(folium.JavascriptLink(GESTURE_JS))
+    return m
+
 
 def _popup_html(record: dict, show_description: bool) -> str:
     lines = [
@@ -775,7 +790,7 @@ def show_map(rows: list[dict], height: int = 450, key: str = "complaint_map", sh
         return
 
     shown = mappable[:MAX_MAP_MARKERS]
-    complaint_map = folium.Map(location=list(DEFAULT_MAP_CENTER), zoom_start=11)
+    complaint_map = _new_map(DEFAULT_MAP_CENTER, 11)
     for r in shown:
         status = str(r.get("_status", "")).strip().lower()
         pin_color = "blue" if status == "submitted" else BUCKET_COLORS.get(r["_bucket"], "gray")
@@ -1069,7 +1084,7 @@ def render_submit() -> None:
         map_zoom = 12
 
     if folium is not None and st_folium is not None:
-        m = folium.Map(location=[map_center[0], map_center[1]], zoom_start=map_zoom)
+        m = _new_map(map_center, map_zoom)
         m.add_child(folium.LatLngPopup())
 
         if typed_lat is not None and typed_lon is not None:
