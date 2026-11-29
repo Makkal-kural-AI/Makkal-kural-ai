@@ -1,7 +1,7 @@
 """
 Makkal Kural AI — UI Dashboard Modules
 Exports: render_submit(), render_tracking(), render_public(), render_admin(),
-         render_notifications_banner(), render_proverb_banner()
+         render_notifications_banner()
 
 This module only defines functions. Importing it never renders anything and it
 never calls st.set_page_config() — app.py owns the page configuration.
@@ -66,58 +66,6 @@ IST = timezone(timedelta(hours=5, minutes=30))
 DEFAULT_MAP_CENTER = (13.0827, 80.2707)  # Chennai
 MAX_MAP_MARKERS = 1000
 PUBLIC_TABLE_ROWS = 60
-
-# Curated, fresh Tamil proverbs & civic wisdom gems for the home banner.
-PROVERBS: list[dict[str, str]] = [
-    {
-        "tag": "Civic Voice · ஊர்க்குரல்",
-        "ta": "“ஊர்கூடித் தேர் இழுத்தால், ஊரும் உயரும்; குரலும் கேட்கும்.”",
-        "en": "When a village pulls the temple chariot together, the whole settlement rises and every voice is heard.",
-        "note": "Shared civic action turns local concerns into lasting village progress.",
-    },
-    {
-        "tag": "Timely Action · காலம் அறிதல்",
-        "ta": "“காலத்திப் பெய்யக் கறிசமைக்கும் — தக்க சமயத்தில் பேசும் குரலே மாற்றம் விதைக்கும்.”",
-        "en": "A voice spoken at the right moment plants the seed of real change.",
-        "note": "Reporting an issue early helps fix small problems before they grow.",
-    },
-    {
-        "tag": "Water & Life · நீர் வளம்",
-        "ta": "“நீரின்றி அமையாது உலகு — ஊரின் ஓடை காத்தால், நாளை செழிக்கும்.”",
-        "en": "Without water the world cannot endure; protect the village stream and tomorrow flourishes.",
-        "note": "Clean channels and steady water supply keep every household healthy.",
-    },
-    {
-        "tag": "Truth & Courage · துணிவு",
-        "ta": "“சொல்லுக சொல்லைப் பிறிதோர்சொல் அச்சொல்லை வெல்லுஞ்சொல் இன்மை அறிந்து.”",
-        "en": "Speak your truth clearly so no unaddressed hardship overshadows your community.",
-        "note": "Clear, honest reporting gives public stewards the exact facts they need.",
-    },
-    {
-        "tag": "Clean Streets · தூய்மை",
-        "ta": "“சுத்தம் சோறு போடும் — தெரு சுத்தமானால், மனமும் தெளிவாகும்.”",
-        "en": "Cleanliness sustains livelihoods; when the street is clean, peace of mind follows.",
-        "note": "Tidy lanes and clear drainage protect children, elders, and daily commerce.",
-    },
-    {
-        "tag": "Collective Care · கூட்டுப் பொறுப்பு",
-        "ta": "“தனிமரம் தோப்பாகாது; ஒருமித்த ஊரே வலிமையாகும்.”",
-        "en": "A lone tree does not make a grove; a united village becomes strong.",
-        "note": "Every resident who speaks up strengthens the neighbourhood for everyone.",
-    },
-    {
-        "tag": "Patience & Follow-up · விடாமுயற்சி",
-        "ta": "“தொடங்கியதை விடாதவன் தொட்டதைத் தொடுவான்.”",
-        "en": "One who follows through on what was begun reaches the milestone they aimed for.",
-        "note": "Track your complaint ID and stay connected until resolution is complete.",
-    },
-    {
-        "tag": "Future Generations · வருங்காலம்",
-        "ta": "“இன்று நாம் விதைக்கும் பொறுப்பு, நாளைய ஊரின் நிழல்.”",
-        "en": "The responsibility we sow today becomes the welcoming shade of tomorrow's village.",
-        "note": "Good roads, safe lighting, and clean water are gifts to the next generation.",
-    },
-]
 
 # Voice input languages: browser recognition code and Whisper language code.
 VOICE_LANGUAGES = {
@@ -371,7 +319,11 @@ def _shorten(text: str, limit: int) -> str:
 
 def _pill(record: dict) -> str:
     bucket = record["_bucket"]
-    css = {"Pending": "pending", "In Progress": "progress", "Resolved": "resolved"}.get(bucket, "other")
+    status = str(record.get("_status", "")).strip().lower()
+    if status == "submitted":
+        css = "submitted"
+    else:
+        css = {"Pending": "pending", "In Progress": "progress", "Resolved": "resolved"}.get(bucket, "other")
     return f'<span class="mka-pill {css}">{_esc(record["_status"])}</span>'
 
 
@@ -515,7 +467,7 @@ _BASE_CSS = """
 .mka-kpi{background:#fff;border-radius:14px;padding:14px 16px;box-shadow:0 2px 8px rgba(15,23,42,.08);display:flex;flex-direction:column;gap:4px}
 .mka-kpi span{font-size:13px;color:#475569}
 .mka-kpi b{font-size:34px;line-height:1.1;color:#0f172a}
-.mka-kpi.pending{background:#fde4e4}.mka-kpi.progress{background:#fdf0cf}.mka-kpi.resolved{background:#dcf3e1}
+.mka-kpi.pending{background:#fee2e2}.mka-kpi.progress{background:#fdf0cf}.mka-kpi.resolved{background:#dcf3e1}
 .mka-kpi.donut{flex-direction:row;align-items:center;gap:12px}
 .mka-kpi.donut div{display:flex;flex-direction:column}
 .mka-kpi.donut b{font-size:28px}
@@ -533,7 +485,7 @@ _BASE_CSS = """
 .mka-table td.muted,.mka-table small{color:#64748b}
 .mka-table small{display:block;font-size:11px;font-weight:400}
 .mka-pill{display:inline-block;border-radius:999px;padding:2px 10px;font-size:12px;font-weight:700;white-space:nowrap}
-.mka-pill.pending{background:#fee2e2;color:#b91c1c}.mka-pill.progress{background:#fef3c7;color:#b45309}
+.mka-pill.pending{background:#fee2e2;color:#b91c1c}.mka-pill.submitted{background:#dbeafe;color:#1d4ed8}.mka-pill.progress{background:#fef3c7;color:#b45309}
 .mka-pill.resolved{background:#dcfce7;color:#15803d}.mka-pill.other{background:#e2e8f0;color:#475569}
 .mka-legend{display:flex;flex-wrap:wrap;gap:14px;color:#e6eefb;font-size:13px;margin:4px 0 8px}
 .mka-legend i{display:inline-block;width:10px;height:10px;border-radius:50%;margin-right:6px}
@@ -543,54 +495,6 @@ _BASE_CSS = """
 .mka-hero-noti-sub{font-size:15px;color:#e2e8f0;margin-bottom:10px}
 .mka-hero-track{width:100%;height:12px;background:#e5e7eb;border-radius:999px;overflow:hidden;margin-bottom:12px}
 .mka-hero-fill{height:100%;background:#4ade80;border-radius:999px}
-
-/* Attractive & unique proverb card */
-.mka-proverb-card{
-  background:linear-gradient(135deg, rgba(9,25,47,0.90), rgba(16,44,74,0.86));
-  border:1.5px solid rgba(251,191,36,0.55);
-  box-shadow:0 0 26px rgba(251,191,36,0.18), 0 14px 32px rgba(0,0,0,0.48);
-  border-radius:20px;
-  padding:20px 24px;
-  margin:14px auto 8px auto;
-  max-width:740px;
-  text-align:center;
-  color:#ffffff;
-}
-.mka-proverb-badge{
-  display:inline-block;
-  background:rgba(251,191,36,0.16);
-  border:1px solid rgba(251,191,36,0.45);
-  color:#fde68a !important;
-  -webkit-text-fill-color:#fde68a !important;
-  border-radius:999px;
-  padding:4px 14px;
-  font-size:12px;
-  font-weight:700;
-  letter-spacing:0.3px;
-  margin-bottom:10px;
-}
-.mka-proverb-ta{
-  font-size:clamp(18px,2.3vw,24px);
-  font-weight:800;
-  line-height:1.55;
-  color:#ffffff !important;
-  -webkit-text-fill-color:#ffffff !important;
-  margin-bottom:8px;
-}
-.mka-proverb-en{
-  font-size:15px;
-  font-style:italic;
-  line-height:1.5;
-  color:#bae6fd !important;
-  -webkit-text-fill-color:#bae6fd !important;
-  margin-bottom:8px;
-}
-.mka-proverb-note{
-  font-size:13px;
-  color:#e2e8f0 !important;
-  -webkit-text-fill-color:#e2e8f0 !important;
-  opacity:0.95;
-}
 
 /* High-contrast page headers, location banner, text & labels */
 .mka-page-header h1{color:#ffffff !important;-webkit-text-fill-color:#ffffff !important;font-weight:900 !important;text-shadow:0 2px 10px rgba(0,0,0,0.9) !important;margin-bottom:4px !important;}
@@ -671,6 +575,68 @@ div[role="radiogroup"] label *,
 [data-testid="stMarkdownContainer"] span {
     color: #f8fafc;
 }
+/* Light-mode readability fix: override the dark-mode text styles above. */
+/* Streamlit may place the active theme attribute on html or body. */
+:where(html, body)[data-theme="light"] .mka-page-header h1,
+:where(html, body)[data-theme="light"] .mka-panel-title,
+:where(html, body)[data-theme="light"] .mka-section,
+:where(html, body)[data-theme="light"] .mka-page-sub {
+    color: #172033 !important;
+    -webkit-text-fill-color: #172033 !important;
+    text-shadow: none !important;
+}
+:where(html, body)[data-theme="light"] .stVerticalBlockBorderWrapper,
+:where(html, body)[data-theme="light"] [data-testid="stVerticalBlockBorderWrapper"],
+:where(html, body)[data-theme="light"] .stVerticalBlockBorderWrapper > div,
+:where(html, body)[data-theme="light"] [data-testid="stVerticalBlockBorderWrapper"] > div {
+    background-color: rgba(255,255,255,0.97) !important;
+    border-color: rgba(71,85,105,0.28) !important;
+}
+:where(html, body)[data-theme="light"] .stVerticalBlockBorderWrapper :is(h1,h2,h3,h4,p,span,label,div,small,a),
+:where(html, body)[data-theme="light"] [data-testid="stVerticalBlockBorderWrapper"] :is(h1,h2,h3,h4,p,span,label,div,small,a),
+:where(html, body)[data-theme="light"] [data-testid="stExpander"] :is(h1,h2,h3,h4,p,span,label,div,small,a,summary),
+:where(html, body)[data-theme="light"] [data-testid="stWidgetLabel"],
+:where(html, body)[data-theme="light"] [data-testid="stWidgetLabel"] *,
+:where(html, body)[data-theme="light"] .stWidgetLabel,
+:where(html, body)[data-theme="light"] .stWidgetLabel *,
+:where(html, body)[data-theme="light"] div[role="radiogroup"] label,
+:where(html, body)[data-theme="light"] div[role="radiogroup"] label *,
+:where(html, body)[data-theme="light"] [data-testid="stRadio"] label,
+:where(html, body)[data-theme="light"] [data-testid="stRadio"] label *,
+:where(html, body)[data-theme="light"] [data-testid="stMarkdownContainer"] p,
+:where(html, body)[data-theme="light"] [data-testid="stMarkdownContainer"] li,
+:where(html, body)[data-theme="light"] [data-testid="stMarkdownContainer"] span {
+    color: #172033 !important;
+    -webkit-text-fill-color: #172033 !important;
+    text-shadow: none !important;
+}
+:where(html, body)[data-theme="light"] [data-testid="stCaptionContainer"] *,
+:where(html, body)[data-theme="light"] .stCaption * {
+    color: #475569 !important;
+    -webkit-text-fill-color: #475569 !important;
+    text-shadow: none !important;
+}
+:where(html, body)[data-theme="light"] [data-testid="stExpander"],
+:where(html, body)[data-theme="light"] [data-testid="stExpander"] details,
+:where(html, body)[data-theme="light"] [data-testid="stExpander"] summary,
+:where(html, body)[data-theme="light"] [data-testid="stExpander"] [data-testid="stExpanderDetails"] {
+    background-color: #f8fafc !important;
+    border-color: rgba(71,85,105,0.28) !important;
+}
+:where(html, body)[data-theme="light"] .mka-loc-banner,
+:where(html, body)[data-theme="light"] .mka-track-card {
+    background: #f8fafc !important;
+    color: #172033 !important;
+    -webkit-text-fill-color: #172033 !important;
+    border-color: #64748b !important;
+    box-shadow: 0 2px 8px rgba(15,23,42,0.10) !important;
+}
+:where(html, body)[data-theme="light"] .mka-loc-banner *,
+:where(html, body)[data-theme="light"] .mka-track-card * {
+    color: #172033 !important;
+    -webkit-text-fill-color: #172033 !important;
+    text-shadow: none !important;
+}
 @media (max-width:900px){.mka-kpis{grid-template-columns:repeat(2,minmax(0,1fr))}.mka-kpi.donut{grid-column:1/-1}.mka-grid2{grid-template-columns:1fr}}
 </style>
 """
@@ -737,7 +703,7 @@ def _inject(*css: str) -> None:
 
 
 # --------------------------------------------------------------------------
-# Completed Work banner & Proverb card (Home page)
+# Completed Work banner (Home page)
 # --------------------------------------------------------------------------
 
 
@@ -778,33 +744,6 @@ def render_notifications_banner() -> None:
     )
 
 
-def render_proverb_banner() -> None:
-    """Renders a fresh, high-contrast Tamil proverb card with a shuffle option."""
-    _inject(_BASE_CSS)
-    day_index = datetime.now(IST).timetuple().tm_yday % len(PROVERBS)
-    st.session_state.setdefault("mka_proverb_idx", day_index)
-    idx = st.session_state["mka_proverb_idx"] % len(PROVERBS)
-    item = PROVERBS[idx]
-
-    st.markdown(
-        f"""
-        <div class="mka-proverb-card">
-            <div class="mka-proverb-badge">✨ {_esc(item['tag'])}</div>
-            <div class="mka-proverb-ta">{_esc(item['ta'])}</div>
-            <div class="mka-proverb-en">{_esc(item['en'])}</div>
-            <div class="mka-proverb-note">{_esc(item['note'])}</div>
-        </div>
-        """,
-        unsafe_allow_html=True,
-    )
-
-    _, mid, _ = st.columns([4, 2, 4])
-    with mid:
-        if st.button("🔄 Next Proverb", use_container_width=True, key="mka_next_proverb"):
-            st.session_state["mka_proverb_idx"] = (idx + 1) % len(PROVERBS)
-            st.rerun()
-
-
 # --------------------------------------------------------------------------
 # Maps
 # --------------------------------------------------------------------------
@@ -838,11 +777,13 @@ def show_map(rows: list[dict], height: int = 450, key: str = "complaint_map", sh
     shown = mappable[:MAX_MAP_MARKERS]
     complaint_map = folium.Map(location=list(DEFAULT_MAP_CENTER), zoom_start=11)
     for r in shown:
+        status = str(r.get("_status", "")).strip().lower()
+        pin_color = "blue" if status == "submitted" else BUCKET_COLORS.get(r["_bucket"], "gray")
         folium.Marker(
             location=[r["_latitude"], r["_longitude"]],
             tooltip=f'{r["_tracking_id"]} · {r["_category"]} ({r["_location"]})',
             popup=folium.Popup(_popup_html(r, show_description), max_width=280),
-            icon=folium.Icon(color=BUCKET_COLORS.get(r["_bucket"], "gray"), icon="info-sign"),
+            icon=folium.Icon(color=pin_color, icon="info-sign"),
         ).add_to(complaint_map)
 
     lats = [r["_latitude"] for r in shown]
@@ -871,7 +812,7 @@ def _legend_html() -> str:
         '<span><i style="background:#d33d2a"></i>Pending</span>'
         '<span><i style="background:#f69730"></i>In Progress</span>'
         '<span><i style="background:#72ad26"></i>Resolved</span>'
-        '<span><i style="background:#7b7b7b"></i>Other</span></div>'
+        '<span><i style="background:#2563eb"></i>Submitted</span></div>'
     )
 
 
@@ -1361,6 +1302,7 @@ def _init_admin_state() -> None:
     st.session_state.setdefault("mka_failed_attempts", 0)
     st.session_state.setdefault("mka_lockout_until", 0.0)
     st.session_state.setdefault("mka_admin_authenticated", False)
+    st.session_state.setdefault("mka_show_admin_noti", False)
 
 
 def _keys_match(supplied: str, expected: str) -> bool:
@@ -1427,55 +1369,57 @@ def _render_admin_login() -> None:
 
 
 def _render_admin_notifications(records: list[dict]) -> None:
-    """Shows live notifications inside the Admin Dashboard once logged in."""
-    if not records:
-        st.info("🔔 **Admin Notifications:** No complaints in the system yet.")
-        return
-
+    """Single Notifications button; clicking it expands/collapses all notifications."""
     pending_rows = [r for r in records if r["_bucket"] == "Pending"]
     progress_rows = [r for r in records if r["_bucket"] == "In Progress"]
+    resolved_rows = [r for r in records if r["_bucket"] == "Resolved"]
     missing_coords = [
         r for r in records
         if r["_bucket"] != "Resolved" and (r.get("_latitude") is None or r.get("_longitude") is None)
     ]
 
-    alerts: list[str] = []
-    if pending_rows:
-        alerts.append(
-            f"🆕 <b>{len(pending_rows)} Pending / New Complaint(s)</b> need review or status update."
-        )
-    if progress_rows:
-        alerts.append(
-            f"⏳ <b>{len(progress_rows)} Complaint(s) In Progress</b> currently being handled."
-        )
+    total_alerts = len(pending_rows) + len(progress_rows) + len(missing_coords)
+    btn_label = f"🔔 Notifications ({total_alerts})" if total_alerts else "🔔 Notifications (0)"
+
+    btn_col, _ = st.columns([2.2, 5.8])
+    with btn_col:
+        if st.button(btn_label, use_container_width=True, key="mka_admin_noti_btn"):
+            st.session_state["mka_show_admin_noti"] = not st.session_state.get("mka_show_admin_noti", False)
+
+    if not st.session_state.get("mka_show_admin_noti", False):
+        return
+
+    if not records:
+        st.info("No complaints in the system yet.")
+        return
+
+    summary_lines = [
+        f"<div style='font-size:14px;margin:4px 0;color:#fff;'>🆕 <b>{len(pending_rows)} Pending / New</b> complaint(s) awaiting action.</div>",
+        f"<div style='font-size:14px;margin:4px 0;color:#fff;'>⏳ <b>{len(progress_rows)} In Progress</b> complaint(s) currently active.</div>",
+        f"<div style='font-size:14px;margin:4px 0;color:#fff;'>✅ <b>{len(resolved_rows)} Resolved</b> complaint(s) completed.</div>",
+    ]
     if missing_coords:
-        alerts.append(
-            f"📍 <b>{len(missing_coords)} Active Complaint(s)</b> have no map coordinates yet."
+        summary_lines.append(
+            f"<div style='font-size:14px;margin:4px 0;color:#fde68a;'>📍 <b>{len(missing_coords)} Active</b> complaint(s) have no map coordinates yet.</div>"
         )
 
-    recent_items = "".join(
-        f"<div style='font-size:13px;line-height:1.45;margin:5px 0;color:#e2e8f0;'>"
+    all_items = "".join(
+        f"<div style='font-size:13px;line-height:1.5;margin:6px 0;padding:6px 8px;border-radius:8px;background:#1e293b;color:#f8fafc;'>"
         f"• <b>{_esc(r['_tracking_id'])}</b> — {_esc(r['_category'])} "
-        f"({_esc(r['_location'])}) · {_pill(r)} · <span>{_esc(_date_label(r, True))}</span></div>"
-        for r in records[:4]
-    )
-
-    summary_html = (
-        "".join(f"<div style='font-size:14px;margin:4px 0;color:#fff;'>{a}</div>" for a in alerts)
-        if alerts
-        else "<div style='font-size:14px;color:#bbf7d0;'>✅ All complaints are resolved and up to date!</div>"
+        f"({_esc(r['_location'])}) · {_pill(r)} · <span style='color:#cbd5e1;'>{_esc(_date_label(r, True))}</span></div>"
+        for r in records
     )
 
     st.markdown(
         f"""
-        <div class="mka-card" style="background:#0f172a;color:#f8fafc;border:1px solid rgba(148,163,184,0.35);margin-bottom:14px;">
+        <div class="mka-card" style="background:#0f172a;color:#f8fafc;border:1px solid rgba(148,163,184,0.4);margin:10px 0 14px 0;">
             <div class="mka-card-head" style="color:#ffffff;margin-bottom:8px;">
-                <span>🔔 Admin Notifications</span>
-                <small style="background:#1e293b;color:#93c5fd;">{len(pending_rows)} Pending</small>
+                <span>🔔 All Admin Notifications</span>
+                <small style="background:#1e293b;color:#93c5fd;">{len(records)} Total</small>
             </div>
-            {summary_html}
-            <div style="font-size:12px;font-weight:700;color:#94a3b8;margin:12px 0 4px;">LATEST ACTIVITY</div>
-            {recent_items}
+            {"".join(summary_lines)}
+            <div style="font-size:12px;font-weight:700;color:#94a3b8;margin:12px 0 6px;">ALL COMPLAINT UPDATES</div>
+            <div style="max-height:280px;overflow-y:auto;">{all_items}</div>
         </div>
         """,
         unsafe_allow_html=True,
@@ -1542,6 +1486,7 @@ def render_admin() -> None:
     with top_r:
         if st.button("Log out", use_container_width=True, key="mka_admin_logout"):
             st.session_state["mka_admin_authenticated"] = False
+            st.session_state["mka_show_admin_noti"] = False
             st.rerun()
 
     records = _load_records()
