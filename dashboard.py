@@ -21,6 +21,7 @@ import html
 import json
 import math
 import os
+import re
 import secrets
 import tempfile
 import threading
@@ -31,6 +32,7 @@ from urllib.parse import quote
 from urllib.request import Request, urlopen
 
 import streamlit as st
+import database as _database
 from custom_otp_component import otp_input
 from database import (
     database_configured,
@@ -119,7 +121,7 @@ PROVERBS: list[dict[str, str]] = [
 
 # Voice input languages: browser recognition code and Whisper language code.
 VOICE_LANGUAGES = {
-    "தமிழ் (Tamil)": {"browser": "ta-IN", "whisper": "ta"},
+    "தமிழ் / Tanglish": {"browser": "ta-IN", "whisper": "ta"},
     "English": {"browser": "en-IN", "whisper": "en"},
 }
 # Local Whisper model. "tiny" is the smallest multilingual model. It can be
@@ -295,6 +297,7 @@ def normalise_record(row: dict) -> dict:
         "_tracking_id": _text(row.get("tracking_id"), _text(row.get("id"), "N/A")),
         "_category": _text(row.get("category"), "Uncategorized"),
         "_description": _text(row.get("description"), _text(row.get("complaint_text"))),
+        "_description_original": _text(row.get("description_original")),
         "_status": status,
         "_bucket": status_bucket(status),
         "_location": location,
@@ -1009,6 +1012,54 @@ def _render_voice_input() -> None:
 
 
 # --------------------------------------------------------------------------
+# Tamil / Tanglish -> English translation (free, no API key)
+# --------------------------------------------------------------------------
+
+_TAMIL_RE = re.compile(r"[\u0B80-\u0BFF]")
+
+
+def _has_tamil(text: str) -> bool:
+    return bool(_TAMIL_RE.search(text or ""))
+
+
+@st.cache_data(ttl=3600, show_spinner=False, max_entries=256)
+def _translate_cached(text: str) -> str:
+    """Raises on failure so a failed attempt is never cached."""
+    from deep_translator import GoogleTranslator  # free wrapper, no API key
+
+    result = _text(GoogleTranslator(source="auto", target="en").translate(text[:4500]))
+    if not result:
+        raise ValueError("empty translation")
+    return result
+
+
+def _translate_to_english(text: str) -> str | None:
+    """English version of Tamil / mixed Tamil-English text, or None if unavailable."""
+    cleaned = _text(text)
+    if not cleaned:
+        return None
+    try:
+        return _translate_cached(cleaned)
+    except Exception:
+        return None
+
+
+def _save_original_text(tracking_id: str, original: str, language: str = "ta") -> bool:
+    """Store the spoken/typed original beside the English text (needs two optional columns)."""
+    try:
+        client = _database.get_supabase_client()
+        if client is None:
+            return False
+        table = getattr(_database, "TABLE_NAME", "complaints")
+        client.table(table).update(
+            {"description_original": original, "original_language": language}
+        ).eq("tracking_id", tracking_id).execute()
+        return True
+    except Exception:
+        return False
+
+
+# --------------------------------------------------------------------------
 # Citizen pages
 # --------------------------------------------------------------------------
 
@@ -1035,6 +1086,9 @@ def render_submit() -> None:
     flash = st.session_state.pop("mka_submit_flash", None)
     if flash:
         st.success(flash)
+    flash_warning = st.session_state.pop("mka_submit_warning", None)
+    if flash_warning:
+        st.warning(flash_warning)
 
     current_loc_text = _text(st.session_state.get("mka_location_name"))
     typed_lat, typed_lon = resolve_coordinates(current_loc_text) if current_loc_text else (None, None)
@@ -1114,6 +1168,12 @@ def render_submit() -> None:
         key="mka_description",
         help="Type your complaint, or use the microphone above and edit the recognised text here.",
     )
+    if _has_tamil(description):
+        preview = _translate_to_english(description)
+        if preview:
+            st.caption("🌐 English version (saved with your complaint): " + preview.replace("$", "\\$"))
+        else:
+            st.caption("🌐 English translation is unavailable right now. Your complaint will be saved as written.")
 
     if st.button("Submit Complaint", type="primary", use_container_width=True, key="mka_submit_button"):
         if not description.strip():
@@ -1126,17 +1186,29 @@ def render_submit() -> None:
                 if auto_lat is not None and auto_lon is not None:
                     final_lat, final_lon = auto_lat, auto_lon
 
+            original_text = description.strip()
+            saved_text, original_for_db = original_text, None
+            if _has_tamil(original_text):
+                english_text = _translate_to_english(original_text)
+                if english_text:
+                    saved_text, original_for_db = english_text, original_text
+
             trk_id = f"MKAI-{secrets.randbelow(900000) + 100000}"
             payload = {
                 "tracking_id": trk_id,
                 "category": category,
-                "description": description.strip(),
+                "description": saved_text,
                 "location": clean_loc or "Not provided",
                 "latitude": final_lat,
                 "longitude": final_lon,
                 "status": "Submitted",
             }
             if save_complaint(payload):
+                if original_for_db and not _save_original_text(trk_id, original_for_db):
+                    st.session_state["mka_submit_warning"] = (
+                        "The English text was saved, but the Tamil original could not be stored. "
+                        "Add the columns description_original and original_language to the complaints table."
+                    )
                 coord_msg = (
                     f" · Coordinates: {final_lat:.4f}, {final_lon:.4f}"
                     if final_lat is not None and final_lon is not None
@@ -1413,7 +1485,12 @@ def _render_update_form(selected: dict) -> None:
         f'<div style="font-size:13px;color:#334155"><b>Location:</b> {_esc(selected["_location"])} '
         f"&nbsp;·&nbsp; <b>Coordinates:</b> {_esc(coords)} &nbsp;·&nbsp; <b>Reported:</b> {_esc(_date_label(selected, True))}</div>"
         f'<div style="font-size:14px;margin-top:8px;color:#0f172a">{_esc(selected["_description"]) or "No description provided."}</div>'
-        "</div>",
+        + (
+            f'<div style="font-size:13px;margin-top:6px;color:#475569"><b>Original (Tamil):</b> {_esc(selected["_description_original"])}</div>'
+            if selected.get("_description_original")
+            else ""
+        )
+        + "</div>",
         unsafe_allow_html=True,
     )
 
