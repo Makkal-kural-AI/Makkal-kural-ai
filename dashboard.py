@@ -33,7 +33,7 @@ from urllib.request import Request, urlopen
 
 import streamlit as st
 import database as _database
-from classifier import classify_complaint
+from classifier import classify_complaint, COMPLAINT_CATEGORIES as _CLASSIFIER_CATEGORIES
 from custom_otp_component import otp_input
 from database import (
     database_configured,
@@ -79,7 +79,8 @@ WHISPER_MODELS = ("tiny", "base", "small")
 MAX_AUDIO_BYTES = 15 * 1024 * 1024
 _WHISPER_LOCK = threading.Lock()  # the shared model is used by one request at a time
 
-COMPLAINT_CATEGORIES = ["Water Supply", "Garbage", "Road Damage", "Drainage", "Electricity", "Other"]
+# Single source of truth: the dropdown always matches classifier.py ("Other" is last).
+COMPLAINT_CATEGORIES = list(_CLASSIFIER_CATEGORIES)
 # Default choice on the Submit form: the category is detected from the complaint text by classifier.py.
 AUTO_CATEGORY = "Auto-detect (recommended)"
 
@@ -640,6 +641,12 @@ div[role="radiogroup"] label *,
     -webkit-text-fill-color: #172033 !important;
     text-shadow: none !important;
 }
+
+/* Required-field label with red star */
+.mka-req-label{font-size:14px;font-weight:600;margin:0 0 4px 0;color:#ffffff;text-shadow:0 1px 5px rgba(0,0,0,0.85)}
+html body [data-testid="stMarkdownContainer"] span.mka-req{color:#ef4444 !important;-webkit-text-fill-color:#ef4444 !important;font-weight:900;text-shadow:none !important}
+:where(html, body)[data-theme="light"] .mka-req-label{color:#172033;text-shadow:none}
+
 @media (max-width:900px){.mka-kpis{grid-template-columns:repeat(2,minmax(0,1fr))}.mka-kpi.donut{grid-column:1/-1}.mka-grid2{grid-template-columns:1fr}}
 </style>
 """
@@ -1253,10 +1260,17 @@ def render_submit() -> None:
             )
 
     category = st.selectbox("Category", [AUTO_CATEGORY] + COMPLAINT_CATEGORIES, key="mka_category")
+
+    # Mandatory field: custom label so the red star stays red in dark and light mode.
+    st.markdown(
+        '<p class="mka-req-label">Village / Area Name <span class="mka-req">*</span></p>',
+        unsafe_allow_html=True,
+    )
     location_name = st.text_input(
         "Village / Area Name",
         placeholder="Type any area, town, or village (e.g., Velachery, Avadi, Madurai, Kanchipuram)",
         key="mka_location_name",
+        label_visibility="collapsed",
     )
 
     # The voice block must still run before the description text area is created.
@@ -1271,7 +1285,9 @@ def render_submit() -> None:
     english_version = render_english_review(description, _translate_to_english)
 
     if st.button("Submit Complaint", type="primary", use_container_width=True, key="mka_submit_button"):
-        if not description.strip():
+        if not location_name.strip():
+            st.error("Village / Area Name is required. Please enter your village, town or area.")
+        elif not description.strip():
             st.error("Please provide complaint details using voice or text.")
         else:
             clean_loc = location_name.strip()
@@ -1295,7 +1311,7 @@ def render_submit() -> None:
                 "tracking_id": trk_id,
                 "category": final_category,
                 "description": saved_text,
-                "location": clean_loc or "Not provided",
+                "location": clean_loc,
                 "latitude": final_lat,
                 "longitude": final_lon,
                 "status": "Submitted",
