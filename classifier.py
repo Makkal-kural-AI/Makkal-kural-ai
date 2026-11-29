@@ -1,40 +1,46 @@
-
 import re
 import unicodedata
 
 COMPLAINT_CATEGORIES = {
     "Garbage": [
+        "kuppai",
         "garbage", "trash", "rubbish", "waste",
         "dustbin", "litter", "குப்பை", "குப்பைகள்",
         "குப்பை அள்ள", "குப்பை அகற்ற"
     ],
     "Drainage": [
+        "saakadai", "sakkadai",
         "drainage", "drain", "sewage", "blocked drain",
         "drain overflow", "dirty water", "சாக்கடை",
         "கழிவுநீர்", "கால்வாய் அடைப்பு"
     ],
     "Water Supply": [
+        "water is not coming", "water not coming", "no water supply", "thanni varala", "thanni illa", "thanneer varala",
         "no water", "water shortage", "water supply",
         "drinking water", "no drinking water",
         "தண்ணீர் இல்லை", "குடிநீர்", "தண்ணீர் வரவில்லை",
         "குடிநீர் பிரச்சனை"
     ],
     "Water Leakage": [
+        "water is leaking", "pipe is leaking", "pipe is broken", "broken pipe", "pipe udanju", "pipe odanju",
         "water leakage", "water leak", "leaking pipe",
         "pipe burst", "tap leaking", "தண்ணீர் கசிவு",
         "குழாய் உடைப்பு", "குழாயில் கசிவு"
     ],
     "Road Damage": [
+        "potholes", "road is damaged", "road is broken", "road is very bad",
         "pothole", "damaged road", "broken road",
         "road damage", "road repair", "சாலை சேதம்",
         "சாலையில் பள்ளம்", "சாலை பழுது"
     ],
     "Street Light": [
+        "street lights", "streetlights", "street lamp", "light is not working", "lights are not working", "light is not burning", "light eriyala", "light eriyavillai",
         "street light", "streetlight", "road light",
         "light not working", "lamp not working",
         "தெருவிளக்கு", "விளக்கு எரியவில்லை"
     ],
     "Electricity": [
+        "no power", "current illa", "current illai",
         "power cut", "no electricity", "electricity problem",
         "power outage", "broken electric wire",
         "மின்தடை", "மின்சாரம் இல்லை",
@@ -52,11 +58,13 @@ COMPLAINT_CATEGORIES = {
         "பொது கழிப்பிடம்", "கழிப்பறை சுத்தம்"
     ],
     "Stray Animals": [
+        "stray dogs", "street dogs",
         "stray dog", "street dog", "stray cattle",
         "stray animals", "நாய்கள் தொல்லை",
         "தெருநாய்", "தெரு மாடுகள்"
     ],
     "Mosquitoes and Pests": [
+        "kosu thollai",
         "mosquito", "mosquitoes", "mosquito breeding",
         "pest problem", "insect problem",
         "கொசு தொல்லை", "கொசுக்கள்"
