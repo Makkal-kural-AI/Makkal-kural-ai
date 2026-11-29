@@ -1252,14 +1252,16 @@ def render_submit() -> None:
                 unsafe_allow_html=True,
             )
 
-    _render_voice_input()
-
     category = st.selectbox("Category", [AUTO_CATEGORY] + COMPLAINT_CATEGORIES, key="mka_category")
     location_name = st.text_input(
         "Village / Area Name",
         placeholder="Type any area, town, or village (e.g., Velachery, Avadi, Madurai, Kanchipuram)",
         key="mka_location_name",
     )
+
+    # The voice block must still run before the description text area is created.
+    _render_voice_input()
+
     description = st.text_area(
         "Complaint Details",
         height=150,
