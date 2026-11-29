@@ -1299,12 +1299,8 @@ def render_submit() -> None:
                 "status": "Submitted",
             }
             if save_complaint(payload):
+                # Only the English text is stored; the Tamil / Tanglish original is not saved separately.
                 st.session_state.pop("mka_submit_warning", None)
-                if original_for_db and not _save_original_text(trk_id, original_for_db, language):
-                    st.session_state["mka_submit_warning"] = (
-                        "The complaint was saved, but the Tamil / Tanglish original could not be stored. "
-                        "Add the columns description_original and original_language to the complaints table."
-                    )
                 coord_msg = (
                     f" · Coordinates: {final_lat:.4f}, {final_lon:.4f}"
                     if final_lat is not None and final_lon is not None
