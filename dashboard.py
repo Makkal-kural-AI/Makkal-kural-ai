@@ -33,7 +33,6 @@ from urllib.request import Request, urlopen
 
 import streamlit as st
 import database as _database
-from classifier import classify_complaint
 from custom_otp_component import otp_input
 from database import (
     database_configured,
@@ -80,8 +79,6 @@ MAX_AUDIO_BYTES = 15 * 1024 * 1024
 _WHISPER_LOCK = threading.Lock()  # the shared model is used by one request at a time
 
 COMPLAINT_CATEGORIES = ["Water Supply", "Garbage", "Road Damage", "Drainage", "Electricity", "Other"]
-# Default choice on the Submit form: the category is detected from the complaint text by classifier.py.
-AUTO_CATEGORY = "Auto-detect (recommended)"
 
 # Citizens may write names or phone numbers in the free-text description, so it
 # is hidden on the public page and its map. Admins always see it.
@@ -751,21 +748,6 @@ def render_notifications_banner() -> None:
 # Maps
 # --------------------------------------------------------------------------
 
-GESTURE_CSS = "https://unpkg.com/leaflet-gesture-handling@1.2.2/dist/leaflet-gesture-handling.min.css"
-GESTURE_JS = "https://unpkg.com/leaflet-gesture-handling@1.2.2/dist/leaflet-gesture-handling.min.js"
-
-
-def _new_map(location, zoom_start: int):
-    """Folium map that doesn't hijack page scrolling.
-
-    Desktop: Ctrl + scroll to zoom. Phone: two fingers to move/zoom.
-    """
-    m = folium.Map(location=list(location), zoom_start=zoom_start, gestureHandling=True)
-    header = m.get_root().header
-    header.add_child(folium.CssLink(GESTURE_CSS))
-    header.add_child(folium.JavascriptLink(GESTURE_JS))
-    return m
-
 
 def _popup_html(record: dict, show_description: bool) -> str:
     lines = [
@@ -793,7 +775,7 @@ def show_map(rows: list[dict], height: int = 450, key: str = "complaint_map", sh
         return
 
     shown = mappable[:MAX_MAP_MARKERS]
-    complaint_map = _new_map(DEFAULT_MAP_CENTER, 11)
+    complaint_map = folium.Map(location=list(DEFAULT_MAP_CENTER), zoom_start=11)
     for r in shown:
         status = str(r.get("_status", "")).strip().lower()
         pin_color = "blue" if status == "submitted" else BUCKET_COLORS.get(r["_bucket"], "gray")
@@ -993,18 +975,66 @@ def _translate_via_google_endpoint(text: str) -> str:
     return _text("".join(part[0] for part in (data[0] or []) if part and part[0]))
 
 
+def _describe_error(exc: Exception) -> str:
+    code = getattr(exc, "code", None)
+    return f"HTTP {code}" if isinstance(code, int) else type(exc).__name__
+
+
+def _chunk_text(text: str, limit: int = 450) -> list[str]:
+    """Split text at spaces into pieces of at most `limit` bytes (MyMemory allows ~500)."""
+    chunks: list[str] = []
+    current = ""
+    for word in text.split():
+        candidate = f"{current} {word}".strip()
+        if len(candidate.encode("utf-8")) <= limit:
+            current = candidate
+            continue
+        if current:
+            chunks.append(current)
+        current = word.encode("utf-8")[:limit].decode("utf-8", "ignore")
+    if current:
+        chunks.append(current)
+    return chunks
+
+
+def _translate_via_mymemory(text: str) -> str:
+    """Second free route (no API key). Raises if the service refuses or limits the request."""
+    parts: list[str] = []
+    for chunk in _chunk_text(text)[:12]:
+        url = "https://api.mymemory.translated.net/get?q=" + quote(chunk) + "&langpair=" + quote("ta|en")
+        req = Request(url, headers={"User-Agent": "MakkalKuralAI/1.0"})
+        with urlopen(req, timeout=8) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+        status = str(data.get("responseStatus"))
+        out = _text((data.get("responseData") or {}).get("translatedText"))
+        if status != "200" or not out or out.upper().startswith("MYMEMORY WARNING"):
+            raise RuntimeError(f"status {status}")
+        parts.append(out)
+    return " ".join(parts)
+
+
 @st.cache_data(ttl=3600, show_spinner=False, max_entries=256)
 def _translate_cached(text: str) -> str:
     """Raises on failure so a failed attempt is never cached."""
     text = text[:4500]
+    problems: list[str] = []
+    result = ""
     try:
-        from deep_translator import GoogleTranslator  # free wrapper, no API key
-
-        result = _text(GoogleTranslator(source="auto", target="en").translate(text))
-    except Exception:
-        result = _translate_via_google_endpoint(text)
+        try:
+            from deep_translator import GoogleTranslator  # free wrapper, no API key
+        except ImportError:
+            result = _translate_via_google_endpoint(text)
+        else:
+            result = _text(GoogleTranslator(source="auto", target="en").translate(text))
+    except Exception as exc:
+        problems.append(f"Google: {_describe_error(exc)}")
     if not result:
-        raise ValueError("empty translation")
+        try:
+            result = _translate_via_mymemory(text)
+        except Exception as exc:
+            problems.append(f"MyMemory: {_describe_error(exc)}")
+    if not result:
+        raise RuntimeError("; ".join(problems) or "empty translation")
     return result
 
 
@@ -1018,7 +1048,7 @@ def _translate_to_english(text: str) -> str | None:
         st.session_state.pop("mka_translate_error", None)
         return result
     except Exception as exc:
-        st.session_state["mka_translate_error"] = type(exc).__name__
+        st.session_state["mka_translate_error"] = str(exc)[:150] or type(exc).__name__
         return None
 
 
@@ -1057,7 +1087,7 @@ def render_submit() -> None:
     if st.session_state.pop("mka_clear_form", False):
         st.session_state["mka_description"] = ""
         st.session_state["mka_location_name"] = ""
-        st.session_state["mka_category"] = AUTO_CATEGORY
+        st.session_state["mka_category"] = COMPLAINT_CATEGORIES[0]
     st.session_state.setdefault("mka_description", "")
     st.session_state.setdefault("mka_location_name", "")
 
@@ -1087,7 +1117,7 @@ def render_submit() -> None:
         map_zoom = 12
 
     if folium is not None and st_folium is not None:
-        m = _new_map(map_center, map_zoom)
+        m = folium.Map(location=[map_center[0], map_center[1]], zoom_start=map_zoom)
         m.add_child(folium.LatLngPopup())
 
         if typed_lat is not None and typed_lon is not None:
@@ -1134,7 +1164,7 @@ def render_submit() -> None:
 
     _render_voice_input()
 
-    category = st.selectbox("Category", [AUTO_CATEGORY] + COMPLAINT_CATEGORIES, key="mka_category")
+    category = st.selectbox("Category", COMPLAINT_CATEGORIES, key="mka_category")
     location_name = st.text_input(
         "Village / Area Name",
         placeholder="Type any area, town, or village (e.g., Velachery, Avadi, Madurai, Kanchipuram)",
@@ -1175,17 +1205,10 @@ def render_submit() -> None:
                 if english_text:
                     saved_text, original_for_db = english_text, original_text
 
-            final_category = category
-            if category == AUTO_CATEGORY:
-                # Classify the English text first, then the original Tamil text if that finds nothing.
-                final_category = classify_complaint(saved_text)
-                if final_category == "Other" and original_for_db:
-                    final_category = classify_complaint(original_for_db)
-
             trk_id = f"MKAI-{secrets.randbelow(900000) + 100000}"
             payload = {
                 "tracking_id": trk_id,
-                "category": final_category,
+                "category": category,
                 "description": saved_text,
                 "location": clean_loc or "Not provided",
                 "latitude": final_lat,
@@ -1314,9 +1337,8 @@ def render_public() -> None:
         else:
             st.info("No complaints match your search or filters.")
     with right:
-        if st.toggle("🗺️ Show Map", value=False, key="pub_show_map"):
-            st.markdown(_legend_html(), unsafe_allow_html=True)
-            show_map(filtered, height=520, key="public_map", show_description=PUBLIC_SHOW_DESCRIPTION)
+        st.markdown(_legend_html(), unsafe_allow_html=True)
+        show_map(filtered, height=520, key="public_map", show_description=PUBLIC_SHOW_DESCRIPTION)
 
 
 # --------------------------------------------------------------------------
@@ -1572,6 +1594,5 @@ def render_admin() -> None:
         st.info("No complaints found.")
 
     st.markdown('<div class="mka-section">🗺️ Complaint Map</div>', unsafe_allow_html=True)
-    if st.toggle("🗺️ Show Map", value=False, key="admin_show_map"):
-        st.markdown(_legend_html(), unsafe_allow_html=True)
-        show_map(records, height=450, key="admin_map", show_description=True)
+    st.markdown(_legend_html(), unsafe_allow_html=True)
+    show_map(records, height=450, key="admin_map", show_description=True)
