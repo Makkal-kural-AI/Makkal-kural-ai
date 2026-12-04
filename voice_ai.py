@@ -1,10 +1,61 @@
+"""Tamil/English speech processing using Whisper.
 
-"""Tamil/English speech processing using Whisper."""
+process_complaint_audio(wav_bytes) pipeline
+-------------------------------------------
+1. Language: Whisper's own language probabilities, but only Tamil and English
+   are allowed. Anything else (Thai, Arabic, ...) means noise or unsupported
+   speech and the clip is rejected instead of being saved as text.
+2. Transcribe in that language (never auto-detect over 99 languages).
+3. Filter the result: drop segments Whisper itself flags as non-speech or
+   low-confidence, repetition loops ("Bu da Bu da ..."), stock hallucinations
+   and text written in the wrong script.
+4. Tamil: translate the Tamil TEXT to English (free, standard library only).
+   If that fails, fall back to Whisper's own translate task. If that also
+   fails, the Tamil text is kept with a "[Translation pending]" prefix, the
+   same convention the Streamlit submit form already uses.
+
+Returns None when the audio is not an acceptable complaint, otherwise
+{"original", "english", "language", "translated"}.
+
+Optional environment variables (defaults are starting values, tune from the
+log lines this module prints):
+    WHISPER_MODEL    tiny / base (default) / small
+    LANG_MIN_MASS    0.25  minimum Tamil+English share of Whisper's language probabilities
+    NO_SPEECH_MAX    0.6   segment dropped above this no-speech probability (with low logprob)
+    MIN_AVG_LOGPROB  -1.5  segment dropped below this average log-probability
+    MAX_COMPRESSION  2.4   segment dropped above this compression ratio (repetition)
+"""
 
 import io
+import json
+import logging
 import os
+import re
 import tempfile
+import threading
+from collections import Counter
 from functools import lru_cache
+from urllib.parse import quote
+from urllib.request import Request, urlopen
+
+log = logging.getLogger("voice_ai")
+
+PENDING_PREFIX = "[Translation pending] "
+
+LANG_MIN_MASS = float(os.getenv("LANG_MIN_MASS", "0.25"))
+NO_SPEECH_MAX = float(os.getenv("NO_SPEECH_MAX", "0.6"))
+MIN_AVG_LOGPROB = float(os.getenv("MIN_AVG_LOGPROB", "-1.5"))
+MAX_COMPRESSION = float(os.getenv("MAX_COMPRESSION", "2.4"))
+
+_MODEL_LOCK = threading.Lock()          # one Whisper job at a time
+_TAMIL_RE = re.compile(r"[\u0B80-\u0BFF]")
+
+# Phrases Whisper is known to invent on silence / noise.
+_STOCK_HALLUCINATIONS = {
+    "thank you", "thanks", "thanks for watching", "thank you for watching",
+    "please subscribe", "subscribe", "bye", "bye bye", "you", "okay", "ok",
+    "நன்றி",
+}
 
 
 @lru_cache(maxsize=1)
@@ -15,8 +66,187 @@ def _get_model():
     )
 
 
+# ----------------------------------------------------------------------------
+# Text checks (pure functions)
+# ----------------------------------------------------------------------------
+def _has_tamil(text):
+    return bool(_TAMIL_RE.search(text or ""))
+
+
+def _words(text):
+    return [w for w in re.split(r"[\s.,!?;:\"'()\[\]\-\u2013\u2014]+", (text or "").lower()) if w]
+
+
+def _is_repetitive(text):
+    """True for loops such as 'Bu da Bu da Bu da ...'."""
+    words = _words(text)
+    n_words = len(words)
+    if n_words < 4:
+        return False
+    if n_words >= 6 and len(set(words)) / n_words < 0.4:
+        return True
+    for n in (1, 2, 3):
+        grams = Counter(tuple(words[i:i + n]) for i in range(n_words - n + 1))
+        _, count = grams.most_common(1)[0]
+        if count >= 4 and count * n / n_words >= 0.6:
+            return True
+    return False
+
+
+def _is_stock_hallucination(text):
+    return " ".join(_words(text)) in _STOCK_HALLUCINATIONS
+
+
+def _script_ok(text, lang):
+    """Tamil must contain a fair share of Tamil script (English civic words like "street light" are allowed); English must be Latin."""
+    letters = [c for c in text if c.isalpha()]
+    if len(letters) < 3:
+        return False
+    if lang == "ta":
+        tamil = sum("\u0B80" <= c <= "\u0BFF" for c in letters)
+        return tamil / len(letters) >= 0.3
+    latin = sum(c.isascii() for c in letters)
+    return latin / len(letters) >= 0.9
+
+
+def _clean_transcript(result, lang):
+    """Keep only trustworthy segments; return the text or None."""
+    segments = result.get("segments") or []
+    if not segments:
+        pieces = [str(result.get("text") or "").strip()]
+    else:
+        pieces = []
+        for seg in segments:
+            text = str(seg.get("text") or "").strip()
+            if not text:
+                continue
+            logprob = float(seg.get("avg_logprob", 0.0))
+            no_speech = float(seg.get("no_speech_prob", 0.0))
+            comp = float(seg.get("compression_ratio", 0.0))
+            if comp > MAX_COMPRESSION or logprob < MIN_AVG_LOGPROB or (no_speech > NO_SPEECH_MAX and logprob < -1.0):
+                log.info("dropped segment %r logprob=%.2f no_speech=%.2f compression=%.2f",
+                         text[:60], logprob, no_speech, comp)
+                continue
+            pieces.append(text)
+    text = " ".join(p for p in pieces if p).strip()
+    if not text:
+        return None
+    if _is_repetitive(text):
+        log.info("rejected: repetition loop %r", text[:80])
+        return None
+    if _is_stock_hallucination(text):
+        log.info("rejected: stock hallucination %r", text)
+        return None
+    if not _script_ok(text, lang):
+        log.info("rejected: wrong script for lang=%s %r", lang, text[:80])
+        return None
+    return text
+
+
+# ----------------------------------------------------------------------------
+# Whisper calls
+# ----------------------------------------------------------------------------
+def _choose_language(model, path):
+    """Return (language, p_tamil, p_english) using Whisper's language probabilities."""
+    import whisper
+
+    audio = whisper.pad_or_trim(whisper.load_audio(path))
+    mel = whisper.log_mel_spectrogram(audio).to(model.device)
+    with _MODEL_LOCK:
+        _, probs = model.detect_language(mel)
+    p_ta = float(probs.get("ta", 0.0))
+    p_en = float(probs.get("en", 0.0))
+    top = sorted(probs.items(), key=lambda kv: kv[1], reverse=True)[:3]
+    log.info("language probs: ta=%.2f en=%.2f top3=%s", p_ta, p_en,
+             [(k, round(float(v), 2)) for k, v in top])
+    return ("ta" if p_ta >= p_en else "en"), p_ta, p_en
+
+
+def _transcribe(model, path, language, task):
+    with _MODEL_LOCK:
+        return model.transcribe(
+            path,
+            language=language,
+            task=task,
+            fp16=False,
+            # A tuple (not a single 0) lets Whisper retry when the output
+            # looks like a repetition loop or has very low confidence.
+            temperature=(0.0, 0.2, 0.4),
+            condition_on_previous_text=False,
+            no_speech_threshold=NO_SPEECH_MAX,
+            logprob_threshold=-1.0,
+            compression_ratio_threshold=MAX_COMPRESSION,
+        )
+
+
+# ----------------------------------------------------------------------------
+# Tamil text -> English (free, standard library only; same routes the
+# Streamlit submit form already uses)
+# ----------------------------------------------------------------------------
+def _translate_via_google_endpoint(text):
+    url = ("https://translate.googleapis.com/translate_a/single"
+           "?client=gtx&sl=ta&tl=en&dt=t&q=" + quote(text))
+    req = Request(url, headers={"User-Agent": "Mozilla/5.0"})
+    with urlopen(req, timeout=8) as resp:
+        data = json.loads(resp.read().decode("utf-8"))
+    return "".join(part[0] for part in (data[0] or []) if part and part[0]).strip()
+
+
+def _chunk_text(text, limit=450):
+    chunks, current = [], ""
+    for word in text.split():
+        candidate = f"{current} {word}".strip()
+        if len(candidate.encode("utf-8")) <= limit:
+            current = candidate
+            continue
+        if current:
+            chunks.append(current)
+        current = word.encode("utf-8")[:limit].decode("utf-8", "ignore")
+    if current:
+        chunks.append(current)
+    return chunks
+
+
+def _translate_via_mymemory(text):
+    parts = []
+    for chunk in _chunk_text(text)[:12]:
+        url = ("https://api.mymemory.translated.net/get?q=" + quote(chunk)
+               + "&langpair=" + quote("ta|en"))
+        req = Request(url, headers={"User-Agent": "MakkalKuralAI/1.0"})
+        with urlopen(req, timeout=8) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+        out = str((data.get("responseData") or {}).get("translatedText") or "").strip()
+        if str(data.get("responseStatus")) != "200" or not out or out.upper().startswith("MYMEMORY WARNING"):
+            raise RuntimeError("MyMemory refused the request")
+        parts.append(out)
+    return " ".join(parts)
+
+
+def _good_english(result, source):
+    if not result or not result.strip() or _has_tamil(result):
+        return False
+    return " ".join(result.split()).casefold() != " ".join(source.split()).casefold()
+
+
+def _translate_text(tamil_text):
+    """English for a Tamil transcript, or '' if both free services fail."""
+    text = tamil_text[:4500]
+    for name, func in (("Google", _translate_via_google_endpoint), ("MyMemory", _translate_via_mymemory)):
+        try:
+            result = func(text)
+            if _good_english(result, text):
+                return result.strip()
+            log.warning("%s translation was empty or still Tamil", name)
+        except Exception as exc:  # noqa: BLE001 - try the next service
+            log.warning("%s translation failed: %s", name, type(exc).__name__)
+    return ""
+
+
+# ----------------------------------------------------------------------------
+# Public API
+# ----------------------------------------------------------------------------
 def process_complaint_audio(audio_bytes):
-    """Return original transcript, English translation and language."""
+    """Return original transcript, English translation and language (or None)."""
 
     if not audio_bytes:
         return None
@@ -32,42 +262,33 @@ def process_complaint_audio(audio_bytes):
 
         model = _get_model()
 
-        result = model.transcribe(
-            path,
-            task="transcribe",
-            fp16=False,
-            temperature=0,
-            condition_on_previous_text=False
-        )
+        language, p_ta, p_en = _choose_language(model, path)
+        if p_ta + p_en < LANG_MIN_MASS:
+            log.info("rejected: not Tamil/English (ta+en=%.2f < %.2f)", p_ta + p_en, LANG_MIN_MASS)
+            return None
 
-        original = str(result.get("text") or "").strip()
-        language = str(
-            result.get("language") or "unknown"
-        ).lower()
-
+        original = _clean_transcript(_transcribe(model, path, language, "transcribe"), language)
         if not original:
             return None
 
-        english = original
+        if language == "en":
+            return {"original": original, "english": original, "language": "en", "translated": True}
 
-        if language == "ta":
-            translated = model.transcribe(
-                path,
-                task="translate",
-                fp16=False,
-                temperature=0,
-                condition_on_previous_text=False
-            )
+        # Tamil: the Tamil transcript above is the record; English comes from translating it.
+        english = _translate_text(original)
+        if not english:
+            log.warning("text translation failed, trying Whisper translate")
+            try:
+                english = _clean_transcript(_transcribe(model, path, "ta", "translate"), "en") or ""
+            except Exception as exc:  # noqa: BLE001
+                log.warning("Whisper translate failed: %s", type(exc).__name__)
+                english = ""
+        if english:
+            return {"original": original, "english": english, "language": "ta", "translated": True}
 
-            english = str(
-                translated.get("text") or ""
-            ).strip()
-
-        return {
-            "original": original,
-            "english": english or original,
-            "language": language
-        }
+        log.warning("no English translation available; storing Tamil as pending")
+        return {"original": original, "english": PENDING_PREFIX + original,
+                "language": "ta", "translated": False}
 
     finally:
         if path and os.path.exists(path):
