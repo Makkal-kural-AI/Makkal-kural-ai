@@ -1701,6 +1701,69 @@ def _render_update_form(selected: dict) -> None:
                 st.rerun()
 
 
+def _delete_complaints(tracking_ids: list[str]) -> tuple[int, str | None]:
+    """Permanently delete complaints. Only called from the logged-in Admin page."""
+    try:
+        client = _database.get_supabase_client()
+        if client is None:
+            return 0, "Database is not connected."
+        table = getattr(_database, "TABLE_NAME", "complaints")
+        client.table(table).delete().in_("tracking_id", tracking_ids).execute()
+        try:
+            st.cache_data.clear()
+        except Exception:
+            pass
+        return len(tracking_ids), None
+    except Exception as exc:
+        return 0, f"Delete failed ({type(exc).__name__})."
+
+
+def _render_delete_section(records: list[dict]) -> None:
+    """Admin-only dustbin: nothing is ever deleted automatically."""
+    st.markdown('<div class="mka-section">🗑️ Dustbin (Delete Complaints)</div>', unsafe_allow_html=True)
+    with st.expander("Open dustbin: choose complaints to delete permanently"):
+        st.caption(
+            "Complaints are never deleted automatically. Only you can delete them here, "
+            "and a deleted complaint cannot be recovered."
+        )
+        mode = st.radio(
+            "Show",
+            ["All complaints", "Resolved only"],
+            horizontal=True,
+            key="mka_trash_filter",
+        )
+        pool = [r for r in records if mode == "All complaints" or r["_bucket"] == "Resolved"]
+        labels = {
+            f"{r['_tracking_id']} · {r['_category']} · {r['_location']} ({r['_status']})": r["_tracking_id"]
+            for r in pool
+        }
+        if not labels:
+            st.info("Nothing to show here.")
+            return
+        version = st.session_state.get("mka_trash_version", 0)
+        chosen = st.multiselect(
+            "Select complaints to delete", list(labels.keys()), key=f"mka_trash_select_{version}"
+        )
+        confirm = st.checkbox(
+            "I understand this deletes the selected complaints permanently.",
+            key=f"mka_trash_confirm_{version}",
+        )
+        if st.button(
+            f"🗑️ Delete selected ({len(chosen)})",
+            type="primary",
+            disabled=not (chosen and confirm),
+            key="mka_trash_button",
+        ):
+            deleted, error = _delete_complaints([labels[c] for c in chosen])
+            if error:
+                st.error(error)
+            else:
+                st.session_state["mka_trash_version"] = version + 1
+                st.success(f"{deleted} complaint(s) deleted.")
+                st.rerun()
+
+
+
 def render_admin() -> None:
     _init_admin_state()
     if not st.session_state["mka_admin_authenticated"]:
@@ -1772,6 +1835,9 @@ def render_admin() -> None:
         _render_update_form(options_map[chosen_label])
     else:
         st.info("No complaints found.")
+
+    if records:
+        _render_delete_section(records)
 
     st.markdown('<div class="mka-section">🗺️ Complaint Map</div>', unsafe_allow_html=True)
     _map_section(records, 450, "admin_map", True)
