@@ -831,6 +831,26 @@ def show_map(rows: list[dict], height: int = 450, key: str = "complaint_map", sh
         st.caption(" ".join(notes))
 
 
+def _is_mobile() -> bool:
+    """True when the visitor is on a phone (laptop and desktop return False)."""
+    try:
+        agent = st.context.headers.get("User-Agent", "")
+    except Exception:
+        return False
+    return bool(re.search(r"Android|iPhone|iPod|Mobile", agent, re.I))
+
+
+def _map_section(rows: list[dict], height: int, key: str, show_description: bool) -> None:
+    """Phone: 'Show Map' switch. Laptop: the map is always shown."""
+    if _is_mobile():
+        show = st.toggle("🗺️ Show Map", value=False, key=f"{key}_toggle")
+    else:
+        show = True
+    if show:
+        st.markdown(_legend_html(), unsafe_allow_html=True)
+        show_map(rows, height=height, key=key, show_description=show_description)
+
+
 def _legend_html() -> str:
     return (
         '<div class="mka-legend">'
@@ -1478,6 +1498,7 @@ def render_public() -> None:
         r
         for r in records
         if _matches(r, needle, PUBLIC_SHOW_DESCRIPTION)
+        and (status_choice == "Resolved" or r["_bucket"] != "Resolved")
         and (status_choice == "All" or r["_bucket"] == status_choice)
         and (category_choice == "All" or r["_category"].casefold() == category_choice.casefold())
     ]
@@ -1497,9 +1518,7 @@ def render_public() -> None:
         else:
             st.info("No complaints match your search or filters.")
     with right:
-        if st.toggle("🗺️ Show Map", value=False, key="pub_show_map"):
-            st.markdown(_legend_html(), unsafe_allow_html=True)
-            show_map(filtered, height=520, key="public_map", show_description=PUBLIC_SHOW_DESCRIPTION)
+        _map_section(filtered, 520, "public_map", PUBLIC_SHOW_DESCRIPTION)
 
 
 # --------------------------------------------------------------------------
@@ -1755,6 +1774,4 @@ def render_admin() -> None:
         st.info("No complaints found.")
 
     st.markdown('<div class="mka-section">🗺️ Complaint Map</div>', unsafe_allow_html=True)
-    if st.toggle("🗺️ Show Map", value=False, key="admin_show_map"):
-        st.markdown(_legend_html(), unsafe_allow_html=True)
-        show_map(records, height=450, key="admin_map", show_description=True)
+    _map_section(records, 450, "admin_map", True)
