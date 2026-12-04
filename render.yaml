@@ -16,7 +16,7 @@ services:
       - key: ADMIN_ACCESS_KEY
         sync: false
       - key: WHISPER_MODEL
-        value: base
+        value: tiny
 
   # API used by the ESP32 device (the Streamlit app cannot accept raw POSTs)
   - type: web
@@ -34,4 +34,4 @@ services:
       - key: DEVICE_TOKEN
         sync: false
       - key: WHISPER_MODEL
-        value: base
+        value: tiny
