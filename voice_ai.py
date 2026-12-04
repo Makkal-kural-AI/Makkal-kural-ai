@@ -34,7 +34,6 @@ import re
 import tempfile
 import threading
 from collections import Counter
-from functools import lru_cache
 from urllib.parse import quote
 from urllib.request import Request, urlopen
 
@@ -58,12 +57,19 @@ _STOCK_HALLUCINATIONS = {
 }
 
 
-@lru_cache(maxsize=1)
+_LOAD_LOCK = threading.Lock()
+_model = None
+
+
 def _get_model():
-    import whisper
-    return whisper.load_model(
-        os.getenv("WHISPER_MODEL", "base")
-    )
+    """Load Whisper once. The lock matters: the start-up warm-up thread and the
+    first request could otherwise both load the model and double the memory use."""
+    global _model
+    with _LOAD_LOCK:
+        if _model is None:
+            import whisper
+            _model = whisper.load_model(os.getenv("WHISPER_MODEL", "base"))
+        return _model
 
 
 # ----------------------------------------------------------------------------
