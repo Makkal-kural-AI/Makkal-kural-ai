@@ -1,161 +1,129 @@
 /*
- * Makkal Kural AI - ESP32 voice complaint device (v2)
- *
- * Board : "ESP32 Dev Module"          Libs: U8g2 (olikraus)
- * Files : this .ino + tamil_text.h + secrets.h  (all in the SAME folder)
- *
- * GPIO map (unchanged):
- *   INMP441 mic : WS=15  SCK=14  SD=32  L/R=GND  VDD=3.3V  GND=GND
- *   MAX98357A   : BCLK=26  LRC=25  DIN=27  VIN=5V  GND=GND  (SD, GAIN: unconnected)
- *   OLED SSD1306: SDA=21  SCL=22
- *   Button      : GPIO4 -> GND (internal pull-up)
- *
- * One complaint:
- *   press button -> Tamil spoken "please speak" -> record (any length, pauses are
- *   fine) -> ends after SILENCE_END_MS of silence, or press the button again ->
- *   audio is streamed to the server while you speak -> server transcribes,
- *   classifies, saves -> spoken confirmation with the tracking ID in the language
- *   you spoke -> ID stays on the OLED until the next button press.
- */
+  Makkal Kural AI - ESP32 voice unit
+
+  Press the button -> speak for 5 seconds -> the audio is streamed to the device API
+  (api.py on Render) -> the complaint is transcribed, classified and saved to Supabase
+  -> the OLED shows the tracking ID and a spoken confirmation plays.
+
+  BOARD:  Tools > Board > esp32 > "ESP32 Dev Module"   (NOT Arduino Uno)
+  LIBRARY: U8g2 (Library Manager). Nothing else to install.
+  FILE:   copy secrets.h.example to secrets.h and fill it in.
+
+  WIRING (GPIO numbers)
+    Button            GPIO 4  -> GND            (internal pull-up used)
+    INMP441 mic       SCK 14, WS 15, SD 32, L/R -> GND, VDD 3.3V
+    MAX98357A amp     BCLK 26, LRC 25, DIN 27   (DIN moved from 22: GPIO 22 is the OLED SCL)
+    OLED (I2C)        SDA 21, SCL 22
+*/
 
 #include <WiFi.h>
 #include <WiFiClientSecure.h>
-#include <HTTPClient.h>
+#include <Wire.h>
 #include <U8g2lib.h>
 #include <driver/i2s.h>
-#include <freertos/FreeRTOS.h>
-#include <freertos/task.h>
-#include <freertos/stream_buffer.h>
-#include <math.h>
-#include "secrets.h"      // WIFI_SSID, WIFI_PASSWORD, DEVICE_TOKEN
-#include "tamil_text.h"   // Tamil phrases as bitmaps (generated)
+#include "secrets.h"
 
-// Declared above every function that uses it (Arduino auto-prototype rule).
-struct Body {
-  bool chunked = false;
-  long remaining = -1;   // -1 = unknown (read until the server closes)
-  bool done = false;
-};
-struct Reply {
-  int status = 0;
-  String id, category, lang, message;
-  bool audio = false;
-};
+#ifndef DEVICE_LOCATION
+#define DEVICE_LOCATION ""
+#endif
+#ifndef DEVICE_LAT
+#define DEVICE_LAT 0.0
+#endif
+#ifndef DEVICE_LON
+#define DEVICE_LON 0.0
+#endif
 
-// ======================= SETTINGS YOU MAY CHANGE =======================
-#define SERVER_HOST        "makkal-kural-api.onrender.com"  // exact address, no https://
-#define SERVER_PORT        443
-#define DEVICE_LOCATION    "Village Office"                 // ASCII only
-#define PLAY_WELCOME       1        // 1 = speak welcome message at power-on
+// ---------------- Settings ----------------
+#define BUTTON_PIN      4
+#define I2S_MIC_SCK     14
+#define I2S_MIC_WS      15
+#define I2S_MIC_SD      32
+#define I2S_AMP_BCLK    26
+#define I2S_AMP_LRC     25
+#define I2S_AMP_DIN     27
 
-// Recording / pause detection
-#define SILENCE_END_MS     10000    // this long without speech ends the complaint
-#define NO_SPEECH_MS       15000    // nobody spoke after the prompt -> cancel
-#define MAX_RECORD_MS      300000   // safety limit (5 min); sent normally, never discarded
-#define MIN_STOP_PRESS_MS  1500     // ignore the button this long after recording starts
+#define MIC_PORT        I2S_NUM_0
+#define AMP_PORT        I2S_NUM_1
+#define SAMPLE_RATE     16000
+#define RECORD_SECONDS  5
+#define MIC_GAIN_SHIFT  14      // lower = louder (13 doubles the volume, 15 halves it)
+#define SPEAKER_VOLUME  100     // percent. The server already sets every clip to a clean, loud level (85% peak),
+                                // so 100 = full clean volume. Above 100 can clip; below 100 is quieter.
 
-// Microphone (INMP441 sends 24-bit in a 32-bit slot)
-#define MIC_RIGHT          0        // 0 = mic L/R pin on GND, 1 = L/R pin on 3V3
-#define MIC_SHIFT          11       // lower = more raw gain (try 10 or 12)
-#define TARGET_RMS         2500.0f  // level the automatic gain aims for (speech)
-#define MAX_GAIN           20.0f    // automatic gain limit
-#define SPEECH_RATIO       3.0f     // speech = this many times above the noise floor
-#define SPEECH_ABS         15.0f    // ...plus this much (stops tiny noise triggering)
+// Spoken clips are downloaded into RAM first, then played, so Wi-Fi hiccups cannot interrupt the sound.
+#define CLIP_BLOCK       4096   // bytes per RAM block
+#define CLIP_MAX_BLOCKS  40     // up to 160 KB (about 5 s of 16 kHz speech)
+#define HEAP_RESERVE     45000  // always keep this much free heap for the TLS connection
 
-// Speaker
-#define PLAY_GAIN_PCT      100      // 100 = as sent by server (already normalised); up to 160
-// =======================================================================
+const uint16_t SERVER_PORT        = 443;
+const uint32_t WAKE_TIMEOUT_MS    = 75000;   // Render free plans sleep; waking can take ~1 minute
+const uint32_t PROCESS_TIMEOUT_MS = 120000;  // speech recognition time on the server
+const uint32_t SERVER_FRESH_MS    = 600000;  // skip the wake-up check if the server answered <10 min ago
 
-#define BUTTON_PIN    4
-#define SAMPLE_RATE   16000
-#define I2S_MIC_WS    15
-#define I2S_MIC_SD    32
-#define I2S_MIC_SCK   14
-#define I2S_AMP_BCLK  26
-#define I2S_AMP_LRC   25
-#define I2S_AMP_DIN   27
+U8G2_SSD1306_128X64_NONAME_F_HW_I2C u8g2(U8G2_R0, /* reset=*/ U8X8_PIN_NONE);
 
-static const i2s_port_t MIC_PORT = I2S_NUM_0;
-static const i2s_port_t AMP_PORT = I2S_NUM_1;
+uint32_t serverOkAt = 0;
+bool     serverEverOk = false;
 
-#define BLOCK         256            // samples per processing block (16 ms)
-#define PRE_BLOCKS    30             // 480 ms kept from before speech was detected
-#define HANG_BLOCKS   44             // 700 ms of audio kept after speech stops
-#define HP_R          0.97f          // ~75 Hz high-pass (removes rumble / DC)
-#define STREAM_BYTES  49152          // 1.5 s buffer between recorder and uploader
-
-U8g2_SSD1306_128X64_NONAME_F_HW_I2C u8g2(U8G2_R0, U8X8_PIN_NONE);
-
-uint32_t lastServerWake = 0;
-
-// ---------------------------------------------------------------- display
-void drawCentered(const char *s, int baseline) {
-  int w = u8g2.getStrWidth(s);
-  u8g2.drawStr((128 - w) / 2, baseline, s);
-}
-void drawTamil(const unsigned char *bmp, int w, int y) {
-  u8g2.drawXBMP((128 - w) / 2, y, w, T_HEIGHT, (const uint8_t *)bmp);
-}
-#define TAMIL(name) name, name##_W
-
-// English on top, Tamil below, optional small English line at the bottom.
-void screen(const char *en, const unsigned char *ta, int taW, const char *extra = "") {
+// ---------------- OLED ----------------
+void showLines(const char* l1, const char* l2 = "", const char* l3 = "") {
   u8g2.clearBuffer();
-  u8g2.setFont(u8g2_font_7x13B_tr);
-  drawCentered(en, 13);
-  drawTamil(ta, taW, 19);
   u8g2.setFont(u8g2_font_6x10_tr);
-  drawCentered(extra, 54);
+  u8g2.drawStr(0, 14, l1);
+  u8g2.drawStr(0, 34, l2);
+  u8g2.drawStr(0, 54, l3);
   u8g2.sendBuffer();
 }
 
-void showHome() {
+void showReady() {
   u8g2.clearBuffer();
-  u8g2.setFont(u8g2_font_7x13B_tr);
-  drawCentered("MAKKAL KURAL AI", 11);
-  drawTamil(TAMIL(T_BRAND), 14);
+  u8g2.setFont(u8g2_font_ncenB08_tr);
+  u8g2.drawStr(12, 14, "MAKKAL KURAL AI");
+  u8g2.setFont(u8g2_font_ncenB10_tr);
+  u8g2.drawStr(10, 38, "Press to Speak");
   u8g2.setFont(u8g2_font_6x10_tr);
-  drawCentered("READY TO REGISTER", 42);
-  drawTamil(TAMIL(T_READY), 47);
+  u8g2.drawStr(5, 58, "Your Voice - Priority");
   u8g2.sendBuffer();
 }
 
-void showRegistered(const char *id) {
-  u8g2.clearBuffer();
-  u8g2.setFont(u8g2_font_7x13B_tr);
-  drawCentered("REGISTERED!", 12);
-  drawTamil(TAMIL(T_REGISTERED), 15);
-  char line[32];
-  snprintf(line, sizeof(line), "ID: %s", id);
-  drawCentered(line, 44);
-  drawTamil(TAMIL(T_PRESS), 49);
-  u8g2.sendBuffer();
+// ---------------- Wi-Fi ----------------
+bool ensureWifi() {
+  if (WiFi.status() == WL_CONNECTED) return true;
+  showLines("Connecting WiFi...");
+  WiFi.mode(WIFI_STA);
+  WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
+  uint32_t start = millis();
+  while (WiFi.status() != WL_CONNECTED && millis() - start < 20000) delay(250);
+  if (WiFi.status() != WL_CONNECTED) {
+    showLines("WiFi failed!", "Check secrets.h", "or the router");
+    return false;
+  }
+  WiFi.setSleep(false);   // modem sleep causes periodic current spikes (audible crackle) and delay jitter
+  return true;
 }
 
-// ---------------------------------------------------------------- I2S
+// ---------------- I2S ----------------
 void setupMic() {
   i2s_config_t cfg = {};
   cfg.mode = (i2s_mode_t)(I2S_MODE_MASTER | I2S_MODE_RX);
   cfg.sample_rate = SAMPLE_RATE;
-  cfg.bits_per_sample = I2S_BITS_PER_SAMPLE_32BIT;
-#if MIC_RIGHT
-  cfg.channel_format = I2S_CHANNEL_FMT_ONLY_RIGHT;
-#else
-  cfg.channel_format = I2S_CHANNEL_FMT_ONLY_LEFT;
-#endif
+  cfg.bits_per_sample = I2S_BITS_PER_SAMPLE_32BIT;          // INMP441 sends 24 bits in a 32-bit slot
+  cfg.channel_format = I2S_CHANNEL_FMT_ONLY_LEFT;           // L/R pin tied to GND = left
   cfg.communication_format = I2S_COMM_FORMAT_STAND_I2S;
   cfg.intr_alloc_flags = ESP_INTR_FLAG_LEVEL1;
-  cfg.dma_buf_count = 16;
+  cfg.dma_buf_count = 16;                                    // ~250 ms of buffer while Wi-Fi sends
   cfg.dma_buf_len = 256;
+  cfg.use_apll = false;
+
   i2s_pin_config_t pins = {};
   pins.mck_io_num = I2S_PIN_NO_CHANGE;
   pins.bck_io_num = I2S_MIC_SCK;
   pins.ws_io_num = I2S_MIC_WS;
   pins.data_out_num = I2S_PIN_NO_CHANGE;
   pins.data_in_num = I2S_MIC_SD;
-  esp_err_t a = i2s_driver_install(MIC_PORT, &cfg, 0, NULL);
-  esp_err_t b = i2s_set_pin(MIC_PORT, &pins);
-  Serial.printf("Mic I2S: install=%s set_pin=%s\n", esp_err_to_name(a), esp_err_to_name(b));
+
+  i2s_driver_install(MIC_PORT, &cfg, 0, NULL);
+  i2s_set_pin(MIC_PORT, &pins);
 }
 
 void setupAmp() {
@@ -163,427 +131,425 @@ void setupAmp() {
   cfg.mode = (i2s_mode_t)(I2S_MODE_MASTER | I2S_MODE_TX);
   cfg.sample_rate = SAMPLE_RATE;
   cfg.bits_per_sample = I2S_BITS_PER_SAMPLE_16BIT;
-  cfg.channel_format = I2S_CHANNEL_FMT_RIGHT_LEFT;      // each sample sent twice (L+R)
+  cfg.channel_format = I2S_CHANNEL_FMT_RIGHT_LEFT;
   cfg.communication_format = I2S_COMM_FORMAT_STAND_I2S;
   cfg.intr_alloc_flags = ESP_INTR_FLAG_LEVEL1;
-  cfg.dma_buf_count = 8;
-  cfg.dma_buf_len = 256;
-  cfg.tx_desc_auto_clear = true;
+  cfg.dma_buf_count = 10;                                    // 10 x 512 frames = about 0.3 s of audio queued
+  cfg.dma_buf_len = 512;
+  cfg.use_apll = false;
+  cfg.tx_desc_auto_clear = true;                             // silence (not noise) if the buffer ever runs dry
+
   i2s_pin_config_t pins = {};
   pins.mck_io_num = I2S_PIN_NO_CHANGE;
   pins.bck_io_num = I2S_AMP_BCLK;
   pins.ws_io_num = I2S_AMP_LRC;
   pins.data_out_num = I2S_AMP_DIN;
   pins.data_in_num = I2S_PIN_NO_CHANGE;
-  esp_err_t a = i2s_driver_install(AMP_PORT, &cfg, 0, NULL);
-  esp_err_t b = i2s_set_pin(AMP_PORT, &pins);
-  Serial.printf("Amp I2S: install=%s set_pin=%s\n", esp_err_to_name(a), esp_err_to_name(b));
-}
 
-// ---------------------------------------------------------------- recorder task
-// Runs on its own so slow network writes never make the microphone lose samples.
-// Per 16 ms block: high-pass -> level -> adaptive noise floor -> speech decision ->
-// automatic gain -> audio goes to the stream buffer only while someone is speaking
-// (plus 480 ms before and 700 ms after), so long silences are not uploaded.
-StreamBufferHandle_t sb;
-volatile bool recActive = false, recDone = false, recStop = false, speechSeen = false;
-volatile int endReason = 0;        // 1 silence, 2 nobody spoke, 3 button, 4 max time
-volatile uint32_t dropped = 0, clipped = 0, speechBlocks = 0;
-volatile float dbgGain = 1, dbgFloor = 0;
-uint32_t recStartMs = 0, lastSpeechMs = 0;
-static int16_t preBuf[PRE_BLOCKS][BLOCK];
-
-static void pushBlock(const int16_t *blk) {
-  if (xStreamBufferSpacesAvailable(sb) >= BLOCK * 2) xStreamBufferSend(sb, blk, BLOCK * 2, 0);
-  else dropped += BLOCK * 2;
-}
-
-void recTask(void *) {
-  int32_t raw[BLOCK];
-  float tmp[BLOCK];
-  int16_t pcm[BLOCK];
-  float xPrev = 0, yPrev = 0, gain = 1, nf = 0;
-  int blocks = 0, speechRun = 0, hang = 0, preCount = 0, preHead = 0;
-  bool wasActive = false;
-
-  for (;;) {
-    if (!recActive) { wasActive = false; vTaskDelay(pdMS_TO_TICKS(10)); continue; }
-    if (!wasActive) {
-      wasActive = true;
-      xPrev = yPrev = 0; gain = 1; nf = 0;
-      blocks = speechRun = hang = preCount = preHead = 0;
-    }
-    size_t br = 0;
-    i2s_read(MIC_PORT, raw, sizeof(raw), &br, pdMS_TO_TICKS(100));
-    if (br < sizeof(raw)) continue;
-
-    float sumSq = 0;
-    for (int i = 0; i < BLOCK; i++) {
-      float s = (float)(raw[i] >> MIC_SHIFT);
-      float y = s - xPrev + HP_R * yPrev;
-      xPrev = s; yPrev = y;
-      tmp[i] = y;
-      sumSq += y * y;
-    }
-    float rms = sqrtf(sumSq / BLOCK);
-
-    // adaptive noise floor (first 0.4 s: measure; afterwards follow slowly, only in non-speech)
-    float thr = nf * SPEECH_RATIO + SPEECH_ABS;
-    bool isSpeech = (blocks >= 25) && rms > thr;
-    if (blocks < 25) nf = (blocks == 0) ? rms : 0.8f * nf + 0.2f * rms;
-    else if (!isSpeech) nf = (rms < nf) ? 0.8f * nf + 0.2f * rms : nf + (rms - nf) * 0.003f;
-    if (nf < 2) nf = 2;
-    blocks++;
-
-    // automatic gain: pull down fast when loud, creep up slowly when quiet
-    if (isSpeech) {
-      float want = TARGET_RMS / fmaxf(rms, 1.0f);
-      gain += (want - gain) * (want < gain ? 0.3f : 0.01f);
-      if (gain < 1.0f) gain = 1.0f;
-      if (gain > MAX_GAIN) gain = MAX_GAIN;
-      speechBlocks++;
-    }
-    for (int i = 0; i < BLOCK; i++) {
-      float v = tmp[i] * gain;
-      if (v > 30000) { v = 30000; clipped++; }
-      else if (v < -30000) { v = -30000; clipped++; }
-      pcm[i] = (int16_t)v;
-    }
-    dbgGain = gain; dbgFloor = nf;
-
-    uint32_t now = millis();
-    speechRun = isSpeech ? speechRun + 1 : 0;
-    if (!speechSeen) {
-      memcpy(preBuf[preHead], pcm, sizeof(pcm));
-      preHead = (preHead + 1) % PRE_BLOCKS;
-      if (preCount < PRE_BLOCKS) preCount++;
-      if (speechRun >= 3) {                       // 48 ms of speech: start of complaint
-        speechSeen = true;
-        lastSpeechMs = now;
-        hang = HANG_BLOCKS;
-        int start = (preHead - preCount + PRE_BLOCKS) % PRE_BLOCKS;
-        for (int k = 0; k < preCount; k++) pushBlock(preBuf[(start + k) % PRE_BLOCKS]);
-      }
-    } else {
-      if (isSpeech) { lastSpeechMs = now; hang = HANG_BLOCKS; }
-      if (hang > 0) { pushBlock(pcm); if (!isSpeech) hang--; }
-    }
-
-    uint32_t elapsed = now - recStartMs;
-    int why = 0;
-    if (recStop) why = 3;
-    else if (speechSeen && (now - lastSpeechMs) > SILENCE_END_MS) why = 1;
-    else if (!speechSeen && elapsed > NO_SPEECH_MS) why = 2;
-    else if (elapsed > MAX_RECORD_MS) why = 4;
-    if (why) { endReason = why; recActive = false; recDone = true; }
-  }
-}
-
-void startRecording() {
-  endReason = 0; recDone = false; recStop = false; speechSeen = false;
-  dropped = 0; clipped = 0; speechBlocks = 0;
-  xStreamBufferReset(sb);
-  recStartMs = millis();
-  recActive = true;
-}
-
-// ---------------------------------------------------------------- network helpers
-void connectWiFi() {
-  screen("CONNECTING WIFI", TAMIL(T_WIFI), WIFI_SSID);
-  WiFi.mode(WIFI_STA);
-  WiFi.setSleep(false);
-  WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
-  uint32_t t0 = millis();
-  while (WiFi.status() != WL_CONNECTED && millis() - t0 < 20000) { delay(250); Serial.print('.'); }
-  Serial.println(WiFi.status() == WL_CONNECTED ? "\nWiFi connected" : "\nWiFi failed");
-}
-
-// Free Render servers sleep; /health wakes them (can take about a minute).
-bool wakeServer() {
-  screen("SERVER STARTING", TAMIL(T_SERVERWAIT), "up to 1 minute");
-  WiFiClientSecure client;
-  client.setInsecure();
-  HTTPClient http;
-  http.setTimeout(60000);
-  if (!http.begin(client, String("https://") + SERVER_HOST + "/health")) return false;
-  int code = http.GET();
-  http.end();
-  Serial.printf("health -> %d\n", code);
-  bool awake = (code > 0 && code < 500);      // any real reply means the server is awake
-  if (awake) { lastServerWake = millis(); if (lastServerWake == 0) lastServerWake = 1; }
-  return awake;
-}
-
-String readLine(WiFiClientSecure &c, uint32_t deadline) {
-  String s;
-  while (millis() < deadline) {
-    if (c.available()) {
-      char ch = c.read();
-      if (ch == '\n') return s;
-      if (ch != '\r') s += ch;
-    } else if (!c.connected()) break;
-    else delay(1);
-  }
-  return s;
-}
-
-String headerValue(const String &line) {
-  int i = line.indexOf(':');
-  String v = (i < 0) ? "" : line.substring(i + 1);
-  v.trim();
-  return v;
-}
-
-// Reads status line + headers; fills Body (length / chunked) and Reply (X-* headers).
-void readResponseHead(WiFiClientSecure &c, Body &body, Reply &r, uint32_t deadline) {
-  String st = readLine(c, deadline);
-  r.status = st.length() >= 12 ? st.substring(9, 12).toInt() : 0;
-  Serial.println(st);
-  while (true) {
-    String line = readLine(c, deadline);
-    if (line.length() == 0) break;
-    String low = line; low.toLowerCase();
-    if (low.startsWith("content-length:")) body.remaining = headerValue(line).toInt();
-    else if (low.startsWith("transfer-encoding:") && low.indexOf("chunked") >= 0) { body.chunked = true; body.remaining = 0; }
-    else if (low.startsWith("x-tracking-id:")) r.id = headerValue(line);
-    else if (low.startsWith("x-category:"))    r.category = headerValue(line);
-    else if (low.startsWith("x-lang:"))        r.lang = headerValue(line);
-    else if (low.startsWith("x-message:"))     r.message = headerValue(line);
-    else if (low.startsWith("x-audio:"))       r.audio = true;
-  }
-}
-
-int bodyRead(WiFiClientSecure &c, Body &b, uint8_t *buf, size_t want, uint32_t deadline) {
-  if (b.done) return 0;
-  if (b.chunked && b.remaining == 0) {
-    String line = readLine(c, deadline);
-    if (line.length() == 0) line = readLine(c, deadline);
-    b.remaining = strtol(line.c_str(), NULL, 16);
-    if (b.remaining <= 0) { b.done = true; return 0; }
-  }
-  if (b.remaining >= 0 && (size_t)b.remaining < want) want = b.remaining;
-  if (want == 0) { b.done = true; return 0; }
-  while (!c.available()) {
-    if (!c.connected() || millis() > deadline) { b.done = true; return 0; }
-    delay(1);
-  }
-  int n = c.read(buf, want);
-  if (n <= 0) { b.done = true; return 0; }
-  if (b.remaining >= 0) {
-    b.remaining -= n;
-    if (!b.chunked && b.remaining == 0) b.done = true;
-  }
-  return n;
-}
-
-// Play raw 16-bit mono 16 kHz PCM that arrives over the socket.
-void playBody(WiFiClientSecure &c, Body &b, uint32_t deadline) {
-  uint8_t in[1024];
-  int16_t out[1024];
-  int have = 0;
-  while (true) {
-    int n = bodyRead(c, b, in + have, sizeof(in) - have, deadline);
-    if (n <= 0) break;
-    have += n;
-    int usable = have & ~1;
-    int samples = usable / 2;
-    for (int i = 0; i < samples; i++) {
-      int32_t v = (int16_t)(in[2 * i] | (in[2 * i + 1] << 8));
-      v = v * PLAY_GAIN_PCT / 100;
-      if (v > 32767) v = 32767;
-      if (v < -32768) v = -32768;
-      out[2 * i] = out[2 * i + 1] = (int16_t)v;
-    }
-    size_t written = 0;
-    i2s_write(AMP_PORT, out, samples * 4, &written, portMAX_DELAY);
-    if (have != usable) in[0] = in[usable];
-    have -= usable;
-  }
+  i2s_driver_install(AMP_PORT, &cfg, 0, NULL);
+  i2s_set_pin(AMP_PORT, &pins);
   i2s_zero_dma_buffer(AMP_PORT);
 }
 
-// Fetch a spoken prompt from the server and play it. Returns false if it could not.
-bool playPrompt(const char *name, const char *lang) {
-  WiFiClientSecure c;
-  c.setInsecure();
-  if (!c.connect(SERVER_HOST, SERVER_PORT)) return false;
-  c.printf("GET /prompt?name=%s&lang=%s HTTP/1.1\r\nHost: %s\r\nX-Device-Token: %s\r\nConnection: close\r\n\r\n",
-           name, lang, SERVER_HOST, DEVICE_TOKEN);
-  uint32_t dl = millis() + 45000UL;
-  Body b; Reply r;
-  readResponseHead(c, b, r, dl);
-  if (r.status != 200) { c.stop(); return false; }
-  playBody(c, b, dl);
-  c.stop();
+// ---------------- Tiny HTTP helpers ----------------
+// Reads one text line (without CR/LF). Returns false on timeout / closed connection.
+bool readLine(WiFiClientSecure &c, String &out, uint32_t deadline) {
+  out = "";
+  while ((int32_t)(deadline - millis()) > 0) {
+    while (c.available()) {
+      char ch = (char)c.read();
+      if (ch == '\n') return true;
+      if (ch != '\r' && out.length() < 512) out += ch;
+    }
+    if (!c.connected() && !c.available()) return false;
+    delay(2);
+  }
+  return false;
+}
+
+struct HttpReply {
+  int  status = 0;
+  long contentLength = -1;
+  bool chunked = false;
+};
+
+// Reads the status line and headers. Leaves the body unread.
+bool readHeaders(WiFiClientSecure &c, HttpReply &r, uint32_t deadline) {
+  String line;
+  if (!readLine(c, line, deadline) || !line.startsWith("HTTP/")) return false;
+  r.status = line.substring(9, 12).toInt();
+  while (true) {
+    if (!readLine(c, line, deadline)) return false;
+    if (line.length() == 0) return true;              // blank line = end of headers
+    line.toLowerCase();
+    if (line.startsWith("content-length:")) r.contentLength = line.substring(15).toInt();
+    if (line.startsWith("transfer-encoding:") && line.indexOf("chunked") >= 0) r.chunked = true;
+  }
+}
+
+// Reads the body piece by piece, handling both Content-Length and chunked replies.
+struct BodyReader {
+  WiFiClientSecure *c;
+  HttpReply *r;
+  long remaining;
+  bool done;
+  BodyReader(WiFiClientSecure *client, HttpReply *reply)
+    : c(client), r(reply), remaining(reply->chunked ? 0 : reply->contentLength), done(false) {}
+
+  // Returns bytes read (>0), 0 when the body is finished, -1 on timeout.
+  int read(uint8_t *buf, size_t n, uint32_t deadline) {
+    if (done) return 0;
+    if (r->chunked) {
+      if (remaining == 0) {
+        String line;
+        if (!readLine(*c, line, deadline)) { done = true; return 0; }
+        if (line.length() == 0 && !readLine(*c, line, deadline)) { done = true; return 0; }
+        remaining = strtol(line.c_str(), NULL, 16);
+        if (remaining <= 0) { done = true; return 0; }
+      }
+    } else if (r->contentLength >= 0 && remaining <= 0) {
+      done = true; return 0;
+    }
+    if (remaining > 0 && n > (size_t)remaining) n = (size_t)remaining;
+    while ((int32_t)(deadline - millis()) > 0) {
+      int avail = c->available();
+      if (avail > 0) {
+        int got = c->read(buf, n < (size_t)avail ? n : (size_t)avail);
+        if (got > 0) { if (remaining > 0) remaining -= got; return got; }
+      }
+      if (!c->connected() && !c->available()) { done = true; return 0; }
+      delay(2);
+    }
+    return -1;
+  }
+};
+
+// Pulls "value" out of a compact JSON string such as {"ok":true,"tracking_id":"MKAI-123456"}
+String jsonField(const String &json, const char *key) {
+  String needle = String("\"") + key + "\":";
+  int i = json.indexOf(needle);
+  if (i < 0) return "";
+  i += needle.length();
+  if (i < (int)json.length() && json[i] == '"') {
+    int end = json.indexOf('"', i + 1);
+    return end < 0 ? String("") : json.substring(i + 1, end);
+  }
+  int end = i;
+  while (end < (int)json.length() && json[end] != ',' && json[end] != '}') end++;
+  return json.substring(i, end);
+}
+
+String readSmallBody(WiFiClientSecure &c, HttpReply &r, uint32_t deadline) {
+  String body;
+  uint8_t buf[128];
+  BodyReader reader(&c, &r);
+  while (body.length() < 1024) {
+    int n = reader.read(buf, sizeof(buf), deadline);
+    if (n <= 0) break;
+    for (int i = 0; i < n; i++) body += (char)buf[i];
+  }
+  return body;
+}
+
+// ---------------- Wake the server (Render free plans sleep) ----------------
+bool wakeServer() {
+  if (serverEverOk && millis() - serverOkAt < SERVER_FRESH_MS) return true;
+  if (!ensureWifi()) return false;
+  showLines("Waking server...", "(up to 1 minute)");
+  WiFiClientSecure client;
+  client.setInsecure();
+  uint32_t deadline = millis() + WAKE_TIMEOUT_MS;
+  if (!client.connect(SERVER_HOST, SERVER_PORT)) return false;
+  client.print(String("GET /health HTTP/1.1\r\nHost: ") + SERVER_HOST + "\r\nConnection: close\r\n\r\n");
+  HttpReply reply;
+  if (!readHeaders(client, reply, deadline)) return false;
+  client.stop();
+  if (reply.status != 200) return false;
+  serverEverOk = true;
+  serverOkAt = millis();
   return true;
 }
 
-// ---------------------------------------------------------------- button
-bool buttonDown() { return digitalRead(BUTTON_PIN) == LOW; }
-void waitRelease() { while (buttonDown()) delay(10); delay(60); }
-bool buttonPressedDebounced() {
-  if (!buttonDown()) return false;
-  delay(40);
-  return buttonDown();
+// ---------------- Record + upload ----------------
+enum UploadResult { UP_OK, UP_NO_SPEECH, UP_BAD_KEY, UP_SERVER_ERROR, UP_NET_ERROR };
+
+void putLE32(uint8_t *p, uint32_t v) { p[0] = v; p[1] = v >> 8; p[2] = v >> 16; p[3] = v >> 24; }
+void putLE16(uint8_t *p, uint16_t v) { p[0] = v; p[1] = v >> 8; }
+
+void buildWavHeader(uint8_t *h, uint32_t dataBytes) {
+  memcpy(h, "RIFF", 4);          putLE32(h + 4, 36 + dataBytes);
+  memcpy(h + 8, "WAVEfmt ", 8);  putLE32(h + 16, 16);
+  putLE16(h + 20, 1);            putLE16(h + 22, 1);                       // PCM, mono
+  putLE32(h + 24, SAMPLE_RATE);  putLE32(h + 28, SAMPLE_RATE * 2);
+  putLE16(h + 32, 2);            putLE16(h + 34, 16);
+  memcpy(h + 36, "data", 4);     putLE32(h + 40, dataBytes);
 }
 
-// ---------------------------------------------------------------- one complaint
-void errorScreen(const char *en, const unsigned char *ta, int taW, const char *extra = "") {
-  screen(en, ta, taW, extra);
-  delay(3500);
+UploadResult recordAndUpload(String &trackingId, String &category, String &language) {
+  if (!ensureWifi()) return UP_NET_ERROR;
+
+  WiFiClientSecure client;
+  client.setInsecure();   // see README: pin Render's certificate for production use
+  showLines("Connecting...");
+  if (!client.connect(SERVER_HOST, SERVER_PORT)) return UP_NET_ERROR;
+
+  const uint32_t totalSamples = (uint32_t)SAMPLE_RATE * RECORD_SECONDS;
+  const uint32_t dataBytes = totalSamples * 2;
+
+  String head = String("POST /upload_audio HTTP/1.1\r\nHost: ") + SERVER_HOST +
+                "\r\nX-Device-Key: " + DEVICE_API_KEY +
+                "\r\nContent-Type: audio/wav\r\nContent-Length: " + String(44 + dataBytes) +
+                "\r\nConnection: close\r\n";
+  if (strlen(DEVICE_LOCATION) > 0) head += String("X-Location: ") + DEVICE_LOCATION + "\r\n";
+  if (DEVICE_LAT != 0.0 || DEVICE_LON != 0.0) {
+    head += String("X-Latitude: ") + String((double)DEVICE_LAT, 6) + "\r\n";
+    head += String("X-Longitude: ") + String((double)DEVICE_LON, 6) + "\r\n";
+  }
+  head += "\r\n";
+  client.print(head);
+
+  uint8_t wavHeader[44];
+  buildWavHeader(wavHeader, dataBytes);
+  if (client.write(wavHeader, sizeof(wavHeader)) != sizeof(wavHeader)) return UP_NET_ERROR;
+
+  showLines("Listening...", "Speak now / Pesungal");
+  i2s_zero_dma_buffer(MIC_PORT);
+
+  int32_t raw[256];
+  int16_t pcm[256];
+  int32_t dc = 0;
+  uint32_t sent = 0;
+  int lastSecondShown = -1;
+  while (sent < totalSamples) {
+    size_t bytesRead = 0;
+    i2s_read(MIC_PORT, raw, sizeof(raw), &bytesRead, 1000 / portTICK_PERIOD_MS);
+    uint32_t n = bytesRead / 4;
+    if (n == 0) continue;
+    if (n > totalSamples - sent) n = totalSamples - sent;
+    for (uint32_t i = 0; i < n; i++) {
+      int32_t s = raw[i] >> MIC_GAIN_SHIFT;
+      dc += (s - dc) / 128;                       // remove the microphone's DC offset
+      s -= dc;
+      if (s > 32767) s = 32767;
+      if (s < -32768) s = -32768;
+      pcm[i] = (int16_t)s;
+    }
+    if (client.write((uint8_t *)pcm, n * 2) != n * 2) return UP_NET_ERROR;
+    sent += n;
+
+    int left = RECORD_SECONDS - (int)(sent / SAMPLE_RATE);
+    if (left != lastSecondShown) {
+      lastSecondShown = left;
+      char buf[24];
+      snprintf(buf, sizeof(buf), "%d s left", left);
+      showLines("Listening...", buf);
+    }
+  }
+
+  showLines("Processing AI...", "Please wait");
+  uint32_t deadline = millis() + PROCESS_TIMEOUT_MS;
+  HttpReply reply;
+  if (!readHeaders(client, reply, deadline)) return UP_NET_ERROR;
+  String body = readSmallBody(client, reply, deadline);
+  client.stop();
+  Serial.printf("Server replied %d: %s\n", reply.status, body.c_str());
+
+  if (reply.status == 200) {
+    trackingId = jsonField(body, "tracking_id");
+    category = jsonField(body, "category");
+    language = jsonField(body, "language");
+    return trackingId.length() > 0 ? UP_OK : UP_SERVER_ERROR;
+  }
+  if (reply.status == 422) return UP_NO_SPEECH;
+  if (reply.status == 401 || reply.status == 503) return UP_BAD_KEY;
+  return UP_SERVER_ERROR;
 }
 
-// Returns true if the user pressed the button during the result screen (start next at once).
-bool holdScreen(uint32_t ms) {
-  uint32_t t0 = millis();
-  while (millis() - t0 < ms) {
-    if (buttonPressedDebounced()) return true;
-    delay(20);
-  }
-  return false;
-}
+// ---------------- Spoken messages ----------------
+// Converts 16-bit mono PCM from the server to the stereo the amplifier expects, applies the
+// volume with a hard clamp (no wrap-around distortion) and carries an odd byte between chunks.
+struct PcmPlayer {
+  uint8_t carry = 0;
+  bool haveCarry = false;
+  int16_t out[512 * 2];
 
-bool runSession() {
-  // 1. network ready?
-  if (WiFi.status() != WL_CONNECTED) {
-    connectWiFi();
-    if (WiFi.status() != WL_CONNECTED) { errorScreen("NO INTERNET", TAMIL(T_NOWIFI), "Check WiFi"); return false; }
-  }
-  if (lastServerWake == 0 || millis() - lastServerWake > 10UL * 60UL * 1000UL) {
-    if (!wakeServer()) { errorScreen("SERVER ERROR", TAMIL(T_ERROR), "Try again later"); return false; }
+  void flush(size_t samples) {
+    size_t written = 0;
+    i2s_write(AMP_PORT, out, samples * 4, &written, portMAX_DELAY);
   }
 
-  // 2. spoken instruction (Tamil by default), recording starts only after it ends
-  screen("LISTENING...", TAMIL(T_LISTENING));
-  playPrompt("listening", "ta");
+  void feed(const uint8_t *data, size_t len) {
+    size_t n = 0;
+    for (size_t i = 0; i < len; i++) {
+      if (!haveCarry) { carry = data[i]; haveCarry = true; continue; }
+      int32_t s = (int16_t)(carry | (data[i] << 8));
+      haveCarry = false;
+      s = s * SPEAKER_VOLUME / 100;
+      if (s > 32767) s = 32767;
+      if (s < -32768) s = -32768;
+      out[2 * n] = out[2 * n + 1] = (int16_t)s;
+      if (++n == 512) { flush(n); n = 0; }
+    }
+    if (n) flush(n);
+  }
 
-  // 3. open the upload connection BEFORE recording so nothing is lost while it connects
+  // Push silence through so everything still queued in the DMA buffer is played to the end
+  // (zeroing the buffer straight away would chop the last 0.3 s and click).
+  void drain() {
+    memset(out, 0, sizeof(out));
+    for (int i = 0; i < 12; i++) flush(512);
+  }
+};
+
+bool playClip(const String &path) {
   WiFiClientSecure client;
   client.setInsecure();
-  if (!client.connect(SERVER_HOST, SERVER_PORT)) {
-    errorScreen("NO INTERNET", TAMIL(T_NOWIFI), "Cannot reach server");
-    return false;
+  if (!client.connect(SERVER_HOST, SERVER_PORT)) return false;
+  client.print(String("GET ") + path + " HTTP/1.1\r\nHost: " + SERVER_HOST +
+               "\r\nX-Device-Key: " + DEVICE_API_KEY + "\r\nConnection: close\r\n\r\n");
+
+  uint32_t deadline = millis() + 40000;               // the first speech generation can take a few seconds
+  HttpReply reply;
+  if (!readHeaders(client, reply, deadline) || reply.status != 200) { client.stop(); return false; }
+
+  BodyReader reader(&client, &reply);
+  uint8_t header[44];
+  size_t have = 0;
+  while (have < sizeof(header)) {                       // the server sends a plain 44-byte WAV header
+    int n = reader.read(header + have, sizeof(header) - have, deadline);
+    if (n <= 0) { client.stop(); return false; }
+    have += n;
   }
+  if (memcmp(header, "RIFF", 4) != 0 || memcmp(header + 36, "data", 4) != 0) { client.stop(); return false; }
+  uint32_t rate = header[24] | (header[25] << 8) | (header[26] << 16) | ((uint32_t)header[27] << 24);
+  if (rate < 8000 || rate > 48000) rate = SAMPLE_RATE;
 
-  // drop the speaker's echo tail from the microphone buffer
-  delay(250);
-  i2s_zero_dma_buffer(MIC_PORT);
-  { int32_t junk[256]; size_t br; uint32_t t = millis(); while (millis() - t < 150) i2s_read(MIC_PORT, junk, sizeof(junk), &br, 20); }
-
-  waitRelease();
-  startRecording();
-
-  // 4. stream while recording
-  char reqId[24];
-  snprintf(reqId, sizeof(reqId), "ESP-%08lX%08lX", (unsigned long)esp_random(), (unsigned long)esp_random());
-  static uint8_t cbuf[8 + 2048 + 2];
-  bool headerSent = false, netFail = false, stopSent = false;
-  uint32_t total = 0, lastOled = 0, startMs = millis();
-  bool upSeen = true;                           // button was released by waitRelease()
-
-  while (true) {
-    size_t n = xStreamBufferReceive(sb, cbuf + 8, 2048, pdMS_TO_TICKS(20));
-    if (n > 0) {
-      if (!headerSent) {
-        client.printf("POST /upload_audio HTTP/1.1\r\nHost: %s\r\nContent-Type: audio/L16;rate=16000\r\n"
-                      "Transfer-Encoding: chunked\r\nX-Device-Token: %s\r\nX-Location: %s\r\n"
-                      "X-Request-Id: %s\r\nConnection: close\r\n\r\n",
-                      SERVER_HOST, DEVICE_TOKEN, DEVICE_LOCATION, reqId);
-        headerSent = true;
-      }
-      char hex[8];
-      int hl = snprintf(hex, sizeof(hex), "%x\r\n", (unsigned)n);
-      memcpy(cbuf + 8 - hl, hex, hl);
-      cbuf[8 + n] = '\r'; cbuf[8 + n + 1] = '\n';
-      size_t want = hl + n + 2;
-      if (client.write(cbuf + 8 - hl, want) != want) { netFail = true; recStop = true; }
-      total += n;
+  // 1) Download the clip into RAM (in small blocks so heap fragmentation cannot block it).
+  static uint8_t *blocks[CLIP_MAX_BLOCKS];
+  static uint16_t lens[CLIP_MAX_BLOCKS];
+  size_t count = 0;
+  bool finished = false;
+  while (!finished && count < CLIP_MAX_BLOCKS && ESP.getMaxAllocHeap() > (size_t)CLIP_BLOCK + HEAP_RESERVE) {
+    uint8_t *b = (uint8_t *)malloc(CLIP_BLOCK);
+    if (!b) break;
+    size_t got = 0;
+    while (got < CLIP_BLOCK) {
+      int n = reader.read(b + got, CLIP_BLOCK - got, deadline);
+      if (n <= 0) { finished = true; break; }
+      got += n;
     }
-    if (!stopSent && millis() - lastOled > 500) {
-      lastOled = millis();
-      uint32_t s = (millis() - startMs) / 1000;
-      char line[28];
-      snprintf(line, sizeof(line), "%lu:%02lu  press = done", (unsigned long)(s / 60), (unsigned long)(s % 60));
-      screen("SPEAK NOW", TAMIL(T_SPEAKNOW), line);
-    }
-    bool down = buttonDown();
-    if (!down) upSeen = true;
-    if (down && upSeen && millis() - startMs > MIN_STOP_PRESS_MS && !stopSent) { recStop = true; stopSent = true; }
-    if (headerSent && !client.connected()) { netFail = true; recStop = true; }
-    if (recDone && xStreamBufferIsEmpty(sb)) break;
-    if (netFail && !recActive) break;
-  }
-  recActive = false;
-  waitRelease();
-  Serial.printf("Recording ended: reason=%d bytes=%lu speechBlocks=%lu dropped=%lu clipped=%lu gain=%.1f noiseFloor=%.1f\n",
-                endReason, (unsigned long)total, (unsigned long)speechBlocks, (unsigned long)dropped,
-                (unsigned long)clipped, (float)dbgGain, (float)dbgFloor);
-
-  if (netFail) { client.stop(); errorScreen("NO INTERNET", TAMIL(T_NOWIFI), "Upload failed"); return false; }
-  if (!headerSent) {                            // nobody spoke
-    client.stop();
-    screen("NO VOICE HEARD", TAMIL(T_NOVOICE), "Try again");
-    playPrompt("nospeech", "ta");
-    return false;
-  }
-  if (endReason == 4) { screen("TIME LIMIT", TAMIL(T_MAXTIME)); delay(1500); }
-
-  // 5. finish upload and wait for the server
-  client.print("0\r\n\r\n");
-  screen("PROCESSING...", TAMIL(T_PROCESSING), "please wait");
-  uint32_t dl = millis() + 300000UL;            // Whisper on a free CPU can be slow
-  Body body; Reply r;
-  readResponseHead(client, body, r, dl);
-
-  if (r.status == 200 && r.id.length()) {
-    Serial.printf("Saved %s (%s, %s)\n", r.id.c_str(), r.category.c_str(), r.lang.c_str());
-    showRegistered(r.id.c_str());
-    playBody(client, body, dl);                 // spoken confirmation incl. tracking ID
-    client.stop();
-    return true;
+    if (got == 0) { free(b); break; }
+    blocks[count] = b;
+    lens[count] = (uint16_t)got;
+    count++;
   }
 
-  Serial.printf("Server error %d: %s\n", r.status, r.message.c_str());
-  if (r.message == "Heard nothing")             screen("NO VOICE HEARD", TAMIL(T_NOVOICE), "Speak closer");
-  else if (r.message == "Could not understand") screen("NOT UNDERSTOOD", TAMIL(T_NOTCLEAR), "Speak slowly");
-  else if (r.message == "Database error")       screen("NOT SAVED", TAMIL(T_SAVEERR), "Try again");
-  else { char b[24]; snprintf(b, sizeof(b), "Error %d", r.status); screen("ERROR", TAMIL(T_ERROR), b); }
-  if (r.audio) playBody(client, body, dl);      // spoken error message from the server
+  // 2) Play it from RAM: no network delay can cause gaps now.
+  if (rate != SAMPLE_RATE) i2s_set_sample_rates(AMP_PORT, rate);
+  PcmPlayer player;
+  for (size_t i = 0; i < count; i++) {
+    player.feed(blocks[i], lens[i]);
+    free(blocks[i]);
+  }
+  // 3) A clip bigger than the RAM buffer: stream the remainder.
+  if (!finished) {
+    uint8_t buf[1024];
+    int n;
+    while ((n = reader.read(buf, sizeof(buf), deadline)) > 0) player.feed(buf, n);
+  }
   client.stop();
-  delay(2500);
-  return false;
+  player.drain();
+  i2s_zero_dma_buffer(AMP_PORT);
+  if (rate != SAMPLE_RATE) i2s_set_sample_rates(AMP_PORT, SAMPLE_RATE);
+  return count > 0;
 }
 
-// ---------------------------------------------------------------- Arduino
-bool startNext = false;
+// Spoken confirmation first, then the tracking ID read out slowly and clearly.
+void speakResult(const String &language, const String &trackingId) {
+  String lang = language.startsWith("ta") ? "ta" : "en";
+  playClip(String("/confirmation.wav?lang=") + lang);
+  if (trackingId.length() > 0) {
+    playClip(String("/tracking_id.wav?lang=") + lang + "&id=" + trackingId);
+  }
+}
 
+// ---------------- One button press ----------------
+void handleComplaint() {
+  if (!wakeServer()) {
+    serverEverOk = false;
+    showLines("Server not reachable", "Check Wi-Fi / Render", "and try again");
+    delay(3500);
+    showReady();
+    return;
+  }
+
+  String trackingId, category, language;
+  UploadResult result = recordAndUpload(trackingId, category, language);
+
+  switch (result) {
+    case UP_OK: {
+      serverOkAt = millis();
+      u8g2.clearBuffer();
+      u8g2.setFont(u8g2_font_6x10_tr);
+      u8g2.drawStr(0, 12, "Complaint saved!");
+      u8g2.drawStr(0, 30, "Your tracking ID:");
+      u8g2.setFont(u8g2_font_ncenB10_tr);
+      u8g2.drawStr(0, 48, trackingId.c_str());
+      u8g2.setFont(u8g2_font_6x10_tr);
+      u8g2.drawStr(0, 62, category.substring(0, 21).c_str());
+      u8g2.sendBuffer();
+      speakResult(language, trackingId);
+      delay(4000);
+      break;
+    }
+    case UP_NO_SPEECH:
+      showLines("Could not hear you", "Move closer and", "press to try again");
+      delay(3500);
+      break;
+    case UP_BAD_KEY:
+      showLines("Device not allowed", "Check DEVICE_API_KEY", "on ESP32 and Render");
+      delay(4500);
+      break;
+    case UP_SERVER_ERROR:
+      showLines("Server error", "Try again in a", "few seconds");
+      delay(3500);
+      break;
+    default:
+      serverEverOk = false;
+      showLines("Network error", "Upload failed", "Try again");
+      delay(3500);
+      break;
+  }
+  showReady();
+}
+
+// ---------------- Arduino entry points ----------------
 void setup() {
   Serial.begin(115200);
   delay(500);
   pinMode(BUTTON_PIN, INPUT_PULLUP);
+
+  Wire.begin(21, 22);
+  Wire.setClock(400000);
   u8g2.begin();
-  sb = xStreamBufferCreate(STREAM_BYTES, 1);
+
   setupMic();
   setupAmp();
-  xTaskCreatePinnedToCore(recTask, "rec", 6144, NULL, 3, NULL, 1);
-  connectWiFi();
-  if (WiFi.status() == WL_CONNECTED && wakeServer()) {
-#if PLAY_WELCOME
-    showHome();
-    playPrompt("welcome", "ta");
-#endif
+
+  if (ensureWifi()) {
+    Serial.printf("WiFi connected, IP %s\n", WiFi.localIP().toString().c_str());
+    wakeServer();                      // warms up Render so the first complaint is fast
   }
-  showHome();
+  showReady();
 }
 
 void loop() {
-  if (startNext || buttonPressedDebounced()) {
-    startNext = false;
-    bool ok = runSession();
-    waitRelease();
-    // keep the result (tracking ID) on screen until the next press, or 2 minutes
-    startNext = holdScreen(ok ? 120000UL : 100UL);
-    if (!startNext) showHome();
+  if (digitalRead(BUTTON_PIN) == LOW) {
+    delay(40);                          // debounce
+    if (digitalRead(BUTTON_PIN) == LOW) {
+      handleComplaint();
+      while (digitalRead(BUTTON_PIN) == LOW) delay(10);   // wait for release
+    }
   }
   delay(10);
 }
