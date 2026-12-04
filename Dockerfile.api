@@ -11,7 +11,7 @@ COPY requirements-api.txt .
 RUN pip install --no-cache-dir torch --index-url https://download.pytorch.org/whl/cpu \
     && pip install --no-cache-dir -r requirements-api.txt
 
-ARG WHISPER_MODEL=base
+ARG WHISPER_MODEL=tiny
 RUN python -c "import whisper; whisper.load_model('${WHISPER_MODEL}', device='cpu')"
 
 COPY classifier.py voice_ai.py device_api.py ./
