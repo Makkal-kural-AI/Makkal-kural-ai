@@ -18,3 +18,5 @@ COPY classifier.py voice_ai.py device_api.py ./
 
 # One worker: Whisper is heavy, so share a single loaded model across threads.
 CMD ["sh", "-c", "gunicorn device_api:app --bind 0.0.0.0:${PORT:-8080} --workers 1 --threads 2 --timeout 600"]
+
+
