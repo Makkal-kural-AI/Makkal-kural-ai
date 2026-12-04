@@ -12,8 +12,10 @@ Environment variables
 ---------------------
 SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY   same values as the Streamlit service
 DEVICE_TOKEN                              shared secret; ESP32 sends it as X-Device-Token
-WHISPER_MODEL                             tiny (default) / base / small
+WHISPER_MODEL                             tiny / base (default) / small
 MIN_RMS                                   optional, silence threshold (default 60, int16 scale)
+LANG_MIN_MASS, NO_SPEECH_MAX,             optional speech-validation thresholds, see voice_ai.py
+MIN_AVG_LOGPROB, MAX_COMPRESSION
 """
 
 import io
@@ -341,16 +343,23 @@ def upload_audio():
         log.error("whisper failed: %s", exc)
         return fail(500, "Speech engine error", "failed")
     if not result:
+        # voice_ai.py logs the exact reason (language, no-speech, repetition, script).
         return fail(422, "Could not understand", "notclear")
 
     lang = reply_lang(result["language"])
-    category = classify_complaint(result["english"])
+    # Classify the English text; if the translation is still pending, or the
+    # English finds nothing, try the Tamil original (classifier.py knows Tamil keywords).
+    translated = result.get("translated", True)
+    category = classify_complaint(result["english"]) if translated else "Other"
+    if category == "Other" and result["original"] != result["english"]:
+        category = classify_complaint(result["original"])
     location = request.headers.get("X-Location", "")
     tracking_id = save_complaint(category, result["english"], result["original"],
                                  result["language"], location, request_id)
     if not tracking_id:
         return fail(500, "Database error", "failed", lang)
-    log.info("saved %s [%s] lang=%s %r", tracking_id, category, result["language"], result["english"])
+    log.info("saved %s [%s] lang=%s translated=%s %r", tracking_id, category,
+             result["language"], translated, result["english"])
     return success_reply(tracking_id, category, lang)
 
 
