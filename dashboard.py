@@ -1100,6 +1100,10 @@ def _render_voice_input() -> None:
 
 # --------------------------------------------------------------------------
 # Tamil / Tanglish -> English translation (free, no API key)
+#
+# Several free services are tried one after another. If every one of them is
+# blocked (common on shared hosting such as Render), a small offline keyword
+# translator fills the box with a rough English line that the user can edit.
 # --------------------------------------------------------------------------
 
 _TAMIL_RE = re.compile(r"[\u0B80-\u0BFF]")
@@ -1109,16 +1113,10 @@ def _has_tamil(text: str) -> bool:
     return bool(_TAMIL_RE.search(text or ""))
 
 
-def _translate_via_google_endpoint(text: str) -> str:
-    """Backup route using only the standard library (free, no API key)."""
-    url = (
-        "https://translate.googleapis.com/translate_a/single"
-        "?client=gtx&sl=auto&tl=en&dt=t&q=" + quote(text)
-    )
-    req = Request(url, headers={"User-Agent": "Mozilla/5.0"})
-    with urlopen(req, timeout=8) as resp:
-        data = json.loads(resp.read().decode("utf-8"))
-    return _text("".join(part[0] for part in (data[0] or []) if part and part[0]))
+def _http_json(url: str, timeout: int = 8):
+    req = Request(url, headers={"User-Agent": "Mozilla/5.0 (MakkalKuralAI/1.0)"})
+    with urlopen(req, timeout=timeout) as resp:
+        return json.loads(resp.read().decode("utf-8"))
 
 
 def _describe_error(exc: Exception) -> str:
@@ -1143,14 +1141,38 @@ def _chunk_text(text: str, limit: int = 450) -> list[str]:
     return chunks
 
 
-def _translate_via_mymemory(text: str) -> str:
-    """Second free route (no API key). Raises if the service refuses or limits the request."""
+def _src_lang(text: str) -> str:
+    return "ta" if _has_tamil(text) else "auto"
+
+
+def _tr_google(text: str) -> str:
+    url = (
+        "https://translate.googleapis.com/translate_a/single?client=gtx"
+        f"&sl={_src_lang(text)}&tl=en&dt=t&q=" + quote(text)
+    )
+    data = _http_json(url)
+    return _text("".join(p[0] for p in (data[0] or []) if p and p[0]))
+
+
+def _tr_lingva(text: str) -> str:
+    last: Exception | None = None
+    for host in ("lingva.ml", "lingva.thedaviddelta.com"):
+        try:
+            data = _http_json(f"https://{host}/api/v1/{_src_lang(text)}/en/" + quote(text, safe=""))
+            out = _text(data.get("translation"))
+            if out:
+                return out
+        except Exception as exc:
+            last = exc
+    raise last or RuntimeError("empty")
+
+
+def _tr_mymemory(text: str) -> str:
     parts: list[str] = []
     for chunk in _chunk_text(text)[:12]:
-        url = "https://api.mymemory.translated.net/get?q=" + quote(chunk) + "&langpair=" + quote("ta|en")
-        req = Request(url, headers={"User-Agent": "MakkalKuralAI/1.0"})
-        with urlopen(req, timeout=8) as resp:
-            data = json.loads(resp.read().decode("utf-8"))
+        data = _http_json(
+            "https://api.mymemory.translated.net/get?q=" + quote(chunk) + "&langpair=" + quote("ta|en")
+        )
         status = str(data.get("responseStatus"))
         out = _text((data.get("responseData") or {}).get("translatedText"))
         if status != "200" or not out or out.upper().startswith("MYMEMORY WARNING"):
@@ -1159,29 +1181,61 @@ def _translate_via_mymemory(text: str) -> str:
     return " ".join(parts)
 
 
+def _tr_deep_translator(text: str) -> str:
+    from deep_translator import GoogleTranslator
+
+    return _text(GoogleTranslator(source="auto", target="en").translate(text))
+
+
+# ---- Offline fallback: rough English for the most common complaints ----
+_TOPICS = [
+    (("தண்ணி", "தண்ணீர்", "குடிநீர்", "thanni", "thanneer", "water"), "Drinking water"),
+    (("மின்சாரம்", "கரண்ட்", "கரெண்ட்", "current", "power"), "Electricity"),
+    (("ரோடு", "சாலை", "road", "குழி", "pallam", "பள்ளம்"), "Road"),
+    (("குப்பை", "kuppai", "garbage"), "Garbage collection"),
+    (("சாக்கடை", "கழிவுநீர்", "drain", "sakkadai", "saakadai"), "Drainage / sewage"),
+    (("விளக்கு", "vilakku", "street light", "light"), "Street light"),
+    (("பேருந்து", "பஸ்", "bus"), "Bus service"),
+    (("மருத்துவ", "ஆஸ்பத்திரி", "hospital"), "Hospital / healthcare"),
+]
+_PROBLEMS = [
+    (("வரல", "வரலை", "வரவில்லை", "varala", "varla", "varavillai", "illa", "இல்ல", "இல்லை"), "is not available / not coming"),
+    (("உடைஞ்சு", "உடைந்த", "odanju", "udanju"), "is broken"),
+    (("தேங்கி", "நிரம்பி", "overflow"), "is overflowing / stagnating"),
+    (("எரியல", "எரியவில்லை", "eriyala", "eriyavillai"), "is not working"),
+    (("மோசம்", "mosama", "bad"), "is in very bad condition"),
+]
+
+
+def _rule_based_translation(text: str) -> str | None:
+    """Very rough offline English for common complaints; None if nothing matches."""
+    low = _text(text).casefold()
+    topic = next((name for keys, name in _TOPICS if any(k in low for k in keys)), None)
+    problem = next((name for keys, name in _PROBLEMS if any(k in low for k in keys)), None)
+    if not topic:
+        return None
+    return f"{topic} {problem or 'problem'} in our area."
+
+
 @st.cache_data(ttl=3600, show_spinner=False, max_entries=256)
 def _translate_cached(text: str) -> str:
     """Raises on failure so a failed attempt is never cached."""
     text = text[:4500]
     problems: list[str] = []
-    result = ""
-    try:
+    for name, fn in (
+        ("Google", _tr_google),
+        ("Lingva", _tr_lingva),
+        ("MyMemory", _tr_mymemory),
+        ("deep_translator", _tr_deep_translator),
+    ):
         try:
-            from deep_translator import GoogleTranslator  # free wrapper, no API key
-        except ImportError:
-            result = _translate_via_google_endpoint(text)
-        else:
-            result = _text(GoogleTranslator(source="auto", target="en").translate(text))
-    except Exception as exc:
-        problems.append(f"Google: {_describe_error(exc)}")
-    if not result:
-        try:
-            result = _translate_via_mymemory(text)
+            result = fn(text)
+            if result and not _has_tamil(result):
+                return result
+            problems.append(f"{name}: empty/untranslated")
         except Exception as exc:
-            problems.append(f"MyMemory: {_describe_error(exc)}")
-    if not result:
-        raise RuntimeError("; ".join(problems) or "empty translation")
-    return result
+            problems.append(f"{name}: {_describe_error(exc)}")
+    raise RuntimeError("; ".join(problems))
 
 
 def _translate_to_english(text: str) -> str | None:
@@ -1194,8 +1248,9 @@ def _translate_to_english(text: str) -> str | None:
         st.session_state.pop("mka_translate_error", None)
         return result
     except Exception as exc:
-        st.session_state["mka_translate_error"] = str(exc)[:150] or type(exc).__name__
-        return None
+        st.session_state["mka_translate_error"] = str(exc)[:220] or type(exc).__name__
+        # Last resort: rough offline translation, editable by the user.
+        return _rule_based_translation(cleaned)
 
 
 PENDING_PREFIX = "[Translation pending] "
@@ -1247,20 +1302,35 @@ def render_english_review(text: str, translate) -> str:
 
     # One box per source text, so a changed complaint gets a fresh translation.
     key = "mka_english_" + hashlib.sha256(source.encode("utf-8")).hexdigest()[:16]
-    if not st.session_state.get(key):
+    fail_key = key + "_failed"
+
+    # Try once per text; a failure is remembered so reruns don't hit the network again.
+    if not st.session_state.get(key) and not st.session_state.get(fail_key):
         result = translate(source)
         if is_good_english(result, source):
             st.session_state[key] = result.strip()
+        else:
+            st.session_state[fail_key] = True
 
     english = st.text_area(
         "🌐 English version (this is what gets saved; correct it if needed)",
         key=key,
     ).strip()
+
+    err = st.session_state.get("mka_translate_error")
+    if english and err:
+        st.caption("Online translation was unavailable, so this is a rough automatic version. Please check and correct it.")
     if not english:
         st.warning(
             "Automatic translation did not work. Type the English here, or submit "
             "now and the complaint will be marked as translation pending."
         )
+        if err:
+            st.caption(f"Reason: {err}")
+        if st.button("🔄 Retry translation", key=key + "_retry"):
+            st.session_state.pop(fail_key, None)
+            _translate_cached.clear()
+            st.rerun()
     return english
 
 
@@ -2071,7 +2141,6 @@ def _render_delete_section(records: list[dict]) -> None:
                 st.session_state["mka_trash_version"] = version + 1
                 st.success(f"{deleted} complaint(s) deleted.")
                 st.rerun()
-
 
 
 def render_admin() -> None:
