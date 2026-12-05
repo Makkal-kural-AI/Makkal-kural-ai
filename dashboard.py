@@ -1359,6 +1359,19 @@ def _looks_like_junk(text: str) -> bool:
     return False
 
 
+def _is_duplicate_submit(location_name: str, district: str, description: str) -> bool:
+    """True if this same complaint was already sent a moment ago (double tap on Submit)."""
+    fingerprint = hashlib.sha256(
+        f"{' '.join(location_name.split())}|{district}|{' '.join(description.split())}".encode("utf-8")
+    ).hexdigest()
+    now = time.time()
+    last = st.session_state.get("mka_last_submit")
+    if last and last[0] == fingerprint and now - last[1] < 90:
+        return True
+    st.session_state["mka_last_submit"] = (fingerprint, now)
+    return False
+
+
 def render_submit() -> None:
     _inject(_BASE_CSS)
     st.markdown(
@@ -1534,6 +1547,8 @@ def render_submit() -> None:
             )
         elif _junk_reason(description):
             st.error(_junk_reason(description))
+        elif _is_duplicate_submit(location_name, district, description):
+            st.info("இந்தப் புகார் ஏற்கனவே பதிவு செய்யப்பட்டுள்ளது. / This complaint was already submitted.")
         else:
             # Saved as "Area, District" in the existing location column (no database change needed).
             clean_loc = f"{' '.join(location_name.split())}, {district}"
@@ -1584,6 +1599,8 @@ def render_submit() -> None:
                 st.session_state["mka_clear_form"] = True
                 st.session_state.pop("mka_map_clicked", None)
                 st.rerun()
+            else:
+                st.session_state.pop("mka_last_submit", None)
 
     # The confirmation stays right below the Submit button until the user closes it,
     # so the Tracking ID can be noted down (the code box has a copy button).
