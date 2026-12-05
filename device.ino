@@ -1,5 +1,5 @@
 /*
- * Makkal Kural AI - ESP32 voice complaint device (v3.2)
+ * Makkal Kural AI - ESP32 voice complaint device (v3.3)
  *
  * Board : "ESP32 Dev Module"          Libs: U8g2 (olikraus)
  * Files : this .ino + tamil_text.h + secrets.h  (all in the SAME folder)
@@ -17,6 +17,15 @@
  *   audio is streamed to the server while you speak -> server transcribes,
  *   classifies, saves -> spoken confirmation with the tracking ID in the language
  *   you spoke -> ID stays on the OLED until the next button press.
+ *
+ * Changes in v3.3 (from your Serial log: speech rms ~3000 vs noise floor ~1500 = only 2x, so the old
+ * detector counted 18 voiced blocks (< 20) and threw the whole recording away):
+ *   V. SEND_EVERYTHING = 1: the device no longer decides what is speech. Everything from "SPEAK NOW"
+ *      until you press the button is uploaded; the server (Whisper + checks) decides. The voice
+ *      detector now only drives the OLED and the automatic end. Thresholds lowered for your room.
+ *   L. OLED "SPEAK NOW" shows a live LEVEL BAR. Speak so the bar passes the centre line.
+ *   T. Serial tests (Serial Monitor 115200, type one letter + Enter, only while idle):
+ *        t = speaker test (1 kHz tone, 3 steps)     m = microphone test (5 s silent + 10 s speaking)
  *
  * Changes in v3.2 (GPIO map, mic detection, Wi-Fi logic, server routes, token: untouched):
  *   S. Speaker: playback is now done by its OWN task that feeds the I2S amplifier from a 1.5 s buffer
@@ -80,7 +89,8 @@ struct Reply {
 // Recording / pause detection
 #define SILENCE_END_MS     10000    // this long without speech ends the complaint
 #define NO_SPEECH_MS       15000    // nobody spoke after the prompt -> cancel
-#define MAX_RECORD_MS      300000   // safety limit (5 min); sent normally, never discarded
+#define MAX_RECORD_MS      120000   // safety limit (2 min); sent normally, never discarded
+#define SEND_EVERYTHING    1        // 1 = upload all audio, the server decides (recommended). 0 = old device-side gating
 #define MIN_STOP_PRESS_MS  1500     // ignore the button this long after recording starts
 
 // Microphone (INMP441 sends 24-bit in a 32-bit slot)
@@ -88,18 +98,18 @@ struct Reply {
 #define MIC_SHIFT          11       // lower = more raw gain (unchanged from v2)
 #define TARGET_RMS         2500.0f  // level the automatic gain aims for (speech)
 #define MAX_GAIN           20.0f    // automatic gain limit
-#define SPEECH_RATIO       2.0f     // speech = this many times above the noise floor (was 3.0; your room floor is ~1600)
-#define SPEECH_ABS         50.0f    // ...plus this much (was 15)
-#define KEEP_RATIO         1.8f     // once speaking, softer syllables above this still count (was 2.0)
-#define KEEP_ABS           30.0f    // (was 6)
+#define SPEECH_RATIO       1.6f     // speech = this many times above the noise floor (was 3.0; your room floor is ~1600)
+#define SPEECH_ABS         40.0f    // ...plus this much (was 15)
+#define KEEP_RATIO         1.4f     // once speaking, softer syllables above this still count (was 2.0)
+#define KEEP_ABS           20.0f    // (was 6)
 #define MIN_GAIN           0.1f     // gain may drop below 1 so shouting does not clip (was fixed at 1.0)
 #define KEEP_CONFIRM_BLOCKS 3       // NEW: voiced blocks in a row needed to refresh the silence timer (48 ms)
 
 // Speech validation (one block = 16 ms).
 // A click or a TV burst is usually shorter than ~150 ms; a spoken syllable is longer.
-#define START_VOICED       6        // start when this many of the last START_WINDOW blocks are voiced
+#define START_VOICED       4        // start when this many of the last START_WINDOW blocks are voiced
 #define START_WINDOW       12       // (was: 8 voiced blocks IN A ROW, which normal syllable-by-syllable speech rarely gives)
-#define MIN_SPEECH_BLOCKS  20       // voiced blocks needed in total, else nothing is uploaded (0.32 s)
+#define MIN_SPEECH_BLOCKS  8        // voiced blocks needed in total, else nothing is uploaded (0.32 s)
 #define NF_WARMUP_BLOCKS   25       // no speech decisions during the first 0.4 s
 #define NF_WIN             312      // noise floor window: about 5 s of blocks
 #define NF_PERCENTILE_DIV  16       // floor = value at 1/16 of the sorted window (was 1/6)
@@ -114,7 +124,7 @@ struct Reply {
 #define WIFI_TRY_MS        12000    // time allowed per network
 
 // Speaker
-#define PLAY_GAIN_PCT      100      // 100 = as sent by server. Harsh / "kir kir" -> try 70. Too quiet -> try 130
+#define PLAY_GAIN_PCT      120      // 100 = as sent by server. Too quiet -> 160. Harsh / distorted -> 80 (run the 't' tone test)
 #define PLAY_PREBUFFER_BYTES 16000  // 0.5 s collected before playback starts (uses the recorder's buffer: no extra RAM)
 #define PLAY_FADE_SAMPLES  160      // 10 ms fade-in at the start and after a network stall (no clicks)
 #define LIMIT_KNEE         20000    // NEW: below this level audio is passed unchanged
@@ -164,6 +174,23 @@ void screen(const char *en, const unsigned char *ta, int taW, const char *extra 
   drawTamil(ta, taW, 19);
   u8g2.setFont(u8g2_font_6x10_tr);
   drawCentered(extra, 54);
+  u8g2.sendBuffer();
+}
+
+// SPEAK NOW screen with a live level bar. The centre line is the voice threshold:
+// when you speak, the bar must go past it.
+void screenSpeak(const char *extra, int pct) {
+  if (pct < 0) pct = 0;
+  if (pct > 100) pct = 100;
+  u8g2.clearBuffer();
+  u8g2.setFont(u8g2_font_7x13B_tr);
+  drawCentered("SPEAK NOW", 13);
+  drawTamil(TAMIL(T_SPEAKNOW), 19);
+  u8g2.drawFrame(4, 37, 120, 9);
+  u8g2.drawBox(5, 38, pct * 118 / 100, 7);
+  u8g2.drawVLine(64, 34, 15);                         // threshold marker
+  u8g2.setFont(u8g2_font_6x10_tr);
+  drawCentered(extra, 59);
   u8g2.sendBuffer();
 }
 
@@ -348,6 +375,15 @@ void recTask(void *) {
     speechRun = isSpeech ? speechRun + 1 : 0;
     voicedHist = (uint16_t)((voicedHist << 1) | (isSpeech ? 1 : 0));
     keepRun = keepSpeech ? keepRun + 1 : 0;
+#if SEND_EVERYTHING
+    // Every block goes to the server. The detector below only decides the OLED text and the automatic end.
+    pushBlock(pcm);
+    if (!speechSeen) {
+      if (__builtin_popcount(voicedHist & ((1u << START_WINDOW) - 1)) >= START_VOICED) { speechSeen = true; lastSpeechMs = now; }
+    } else if (keepRun >= KEEP_CONFIRM_BLOCKS) {
+      lastSpeechMs = now;
+    }
+#else
     if (!speechSeen) {
       memcpy(preBuf[preHead], pcm, sizeof(pcm));
       preHead = (preHead + 1) % PRE_BLOCKS;
@@ -364,6 +400,7 @@ void recTask(void *) {
       if (keepRun >= KEEP_CONFIRM_BLOCKS) { lastSpeechMs = now; hang = HANG_BLOCKS; }
       if (hang > 0) { pushBlock(pcm); if (!keepSpeech) hang--; }
     }
+#endif
 
     uint32_t elapsed = now - recStartMs;
     int why = 0;
@@ -757,6 +794,7 @@ bool runSession() {
   bool headerSent = false, netFail = false, stopSent = false;
   uint32_t total = 0, lastOled = 0, lastDbg = 0, startMs = millis();
   bool upSeen = true;                           // button was released by waitRelease()
+  float levelSm = 0;
 
   while (true) {
     size_t n = xStreamBufferReceive(sb, cbuf + 8, 2048, pdMS_TO_TICKS(20));
@@ -776,13 +814,15 @@ bool runSession() {
       if (client.write(cbuf + 8 - hl, want) != want) { netFail = true; recStop = true; }
       total += n;
     }
-    if (!stopSent && millis() - lastOled > 500) {
+    if (!stopSent && millis() - lastOled > 150) {
       lastOled = millis();
       uint32_t s = (millis() - startMs) / 1000;
       char line[28];
-      if (speechSeen) snprintf(line, sizeof(line), "HEARD %lu:%02lu press=done", (unsigned long)(s / 60), (unsigned long)(s % 60));
-      else            snprintf(line, sizeof(line), "no voice yet %lu:%02lu", (unsigned long)(s / 60), (unsigned long)(s % 60));
-      screen("SPEAK NOW", TAMIL(T_SPEAKNOW), line);
+      if (speechSeen) snprintf(line, sizeof(line), "OK %lu:%02lu  press=end", (unsigned long)(s / 60), (unsigned long)(s % 60));
+      else            snprintf(line, sizeof(line), "waiting %lu:%02lu", (unsigned long)(s / 60), (unsigned long)(s % 60));
+      float thr = dbgThr; if (thr < 1) thr = 1;
+      levelSm = 0.6f * levelSm + 0.4f * (float)dbgRms;           // smoothed so the bar is readable
+      screenSpeak(line, (int)(50.0f * levelSm / thr));
     }
     if (millis() - lastDbg > 1000) {              // numbers for tuning (Serial Monitor, 115200)
       lastDbg = millis();
@@ -809,8 +849,14 @@ bool runSession() {
     playPrompt("nospeech", "ta");
     return false;
   }
+#if SEND_EVERYTHING
+  if (speechBlocks < MIN_SPEECH_BLOCKS) Serial.printf("[NOTE] only %lu voiced blocks (weak voice?) - uploading anyway, the server decides\n", (unsigned long)speechBlocks);
+  if (total < 16000) {                          // under 0.5 s of audio: the server would refuse it anyway
+    Serial.printf("Rejected on device: only %lu bytes recorded\n", (unsigned long)total);
+#else
   if (speechBlocks < MIN_SPEECH_BLOCKS) {       // a click, a TV burst or noise: abandon, nothing is saved
     Serial.printf("Rejected on device: %lu voiced blocks, need %d\n", (unsigned long)speechBlocks, MIN_SPEECH_BLOCKS);
+#endif
     client.stop();                              // the request is never completed, so the server saves nothing
     screen("NO VOICE HEARD", TAMIL(T_NOVOICE), "Speak closer");
     playPrompt("nospeech", "ta");
@@ -875,6 +921,86 @@ bool runSession() {
   return false;
 }
 
+// ---------------------------------------------------------------- Serial tests (type t or m + Enter)
+static void msg2(const char *a, const char *b) {
+  u8g2.clearBuffer();
+  u8g2.setFont(u8g2_font_7x13B_tr);
+  drawCentered(a, 20);
+  u8g2.setFont(u8g2_font_6x10_tr);
+  drawCentered(b, 42);
+  u8g2.sendBuffer();
+}
+
+// 1 kHz tone straight to the amplifier (no server, no network, no limiter, no gain).
+// A clean tone that is just quiet -> raise GAIN pin / PLAY_GAIN_PCT. A buzzing tone -> power, wiring or speaker.
+void speakerTest() {
+  static int16_t out[512];
+  const int peaks[3] = {8000, 16000, 24000};
+  Serial.println("[SPEAKER TEST] 3 steps of 2 s: peak 8000 (25%), 16000 (50%), 24000 (75%). Tell me which step first sounds buzzy.");
+  for (int st = 0; st < 3; st++) {
+    char b[24]; snprintf(b, sizeof(b), "step %d of 3", st + 1);
+    msg2("SPEAKER TEST", b);
+    Serial.printf("  step %d: peak %d\n", st + 1, peaks[st]);
+    for (int i = 0; i < 256; i++) { int16_t v = (int16_t)(peaks[st] * sinf(2.0f * 3.14159265f * i / 16.0f)); out[2 * i] = out[2 * i + 1] = v; }
+    size_t w = 0;
+    for (int n = 0; n < 125; n++) i2s_write(AMP_PORT, out, sizeof(out), &w, portMAX_DELAY);   // 125 x 16 ms = 2 s
+    memset(out, 0, sizeof(out));
+    for (int n = 0; n < 40; n++) i2s_write(AMP_PORT, out, sizeof(out), &w, portMAX_DELAY);    // 0.6 s pause
+  }
+  i2s_zero_dma_buffer(AMP_PORT);
+  Serial.println("[SPEAKER TEST] done");
+}
+
+// Microphone meter: 5 s silent, then 10 s speaking normally. Prints the numbers the detector uses.
+void micTest() {
+  static int32_t raw[BLOCK];
+  float xPrev = 0, yPrev = 0, winSum = 0, silentSum = 0, speakMax = 0;
+  int winN = 0, silentN = 0;
+  int32_t rawMin = 0, rawMax = 0;
+  Serial.println("[MIC TEST] 0-5 s: stay SILENT.  5-15 s: speak normally, as far from the mic as you will really be.");
+  msg2("MIC TEST", "stay silent...");
+  i2s_zero_dma_buffer(MIC_PORT);
+  size_t br = 0;
+  uint32_t t0 = millis(), lastPrint = t0;
+  bool announced = false;
+  while (millis() - t0 < 15000UL) {
+    i2s_read(MIC_PORT, raw, sizeof(raw), &br, pdMS_TO_TICKS(100));
+    if (br < sizeof(raw)) continue;
+    float sumSq = 0;
+    for (int i = 0; i < BLOCK; i++) {
+      int32_t sh = raw[i] >> MIC_SHIFT;
+      if (sh < rawMin) rawMin = sh;
+      if (sh > rawMax) rawMax = sh;
+      float x = (float)sh, y = x - xPrev + HP_R * yPrev;
+      xPrev = x; yPrev = y; sumSq += y * y;
+    }
+    winSum += sumSq / BLOCK; winN++;
+    uint32_t now = millis();
+    bool speakPhase = (now - t0) >= 5000UL;
+    if (speakPhase && !announced) { announced = true; msg2("MIC TEST", "SPEAK NOW"); Serial.println(">>> SPEAK NOW <<<"); }
+    if (now - lastPrint >= 250) {
+      lastPrint = now;
+      float rms = sqrtf(winSum / winN);
+      winSum = 0; winN = 0;
+      if (!speakPhase) { silentSum += rms; silentN++; } else if (rms > speakMax) speakMax = rms;
+      int bar = (int)(rms / 150.0f); if (bar > 50) bar = 50;
+      char bars[52]; memset(bars, '#', bar); bars[bar] = 0;
+      Serial.printf("%s rms=%6.0f %s\n", speakPhase ? "SPEAK " : "SILENT", rms, bars);
+    }
+  }
+  float floorAvg = silentN ? silentSum / silentN : 0;
+  float ratio = floorAvg > 1 ? speakMax / floorAvg : 0;
+  Serial.printf("[MIC TEST] raw range after shift: %ld .. %ld %s\n", (long)rawMin, (long)rawMax,
+                (rawMin == 0 && rawMax == 0) ? " <-- ALL ZERO: mic not wired / wrong SD pin / L-R pin" : "");
+  Serial.printf("[MIC TEST] silent average=%.0f   loudest speaking=%.0f   ratio=%.1f\n", floorAvg, speakMax, ratio);
+  Serial.println(ratio >= 6 ? "[MIC TEST] GOOD: voice is clearly above the noise."
+               : ratio >= 3 ? "[MIC TEST] OK: usable with v3.3 settings. Move the mic closer / reduce fan noise if you can."
+                            : "[MIC TEST] POOR: voice barely above the noise. Mic wiring / power noise / mic too far or facing away.");
+  char b[24]; snprintf(b, sizeof(b), "ratio %.1f", ratio);
+  msg2("MIC TEST DONE", b);
+  delay(3000);
+}
+
 // ---------------------------------------------------------------- Arduino
 bool startNext = false;
 
@@ -902,6 +1028,11 @@ void setup() {
 }
 
 void loop() {
+  if (Serial.available()) {                       // idle only: t = speaker test, m = microphone test
+    int ch = Serial.read();
+    if (ch == 't' || ch == 'T') { speakerTest(); showHome(); return; }
+    if (ch == 'm' || ch == 'M') { micTest(); showHome(); return; }
+  }
   static uint32_t lastWifiCheck = 0, lastFlip = 0;
   static bool showingLast = false;
   if (startNext || buttonPressedDebounced()) {
