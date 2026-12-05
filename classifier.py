@@ -31,12 +31,15 @@ COMPLAINT_CATEGORIES = {
         "kudineer",
         "குடிநீர்", "தண்ணீர் வர", "தண்ணீர் இல்ல", "தண்ணி வர", "தண்ணி இல்ல",
         "தண்ணீர் பிரச்", "தண்ணீர் தட்டுப்பாடு", "ஆழ்துளை", "குடிதண்ணீர்",
+        "water", "thanni", "thanneer", "thanni prachanai",
+        "தண்ணி",
     ],
     "Water Leakage": [
         "water is leaking", "pipe is leaking", "pipe is broken", "broken pipe",
         "water leakage", "water leak", "leaking pipe", "pipe burst", "tap leaking",
         "pipe udanju", "pipe odanju",
         "தண்ணீர் கசி", "குழாய் உடை", "குழாயில் கசி", "பைப் உடை", "கசிவு",
+        "தண்ணி கசி", "பைப் கசி", "குழாய் கசி",
     ],
     "Drainage": [
         "drainage", "drain", "sewage", "blocked drain", "drain overflow",
@@ -105,6 +108,7 @@ COMPLAINT_CATEGORIES = {
         "stagnant water", "rain water", "rainwater", "inundated", "water entered",
         "mazhai thanni", "thanni thengi",
         "வெள்ளம்", "வெள்ளத்", "வெள்ளப்", "மழைநீர்", "மழை நீர்", "தண்ணீர் தேங்", "நீர் தேங்", "தேங்கி",
+        "தண்ணி தேங்", "மழை தண்ணி",
     ],
     "Public Safety": [
         "unsafe", "dangerous area", "open manhole", "fallen tree", "exposed wire",
@@ -270,6 +274,7 @@ if __name__ == "__main__":
         ("thanni varala romba naala", "Water Supply"),
         ("light eriyala theru la", "Street Light"),
         ("hospital la doctor illa", "Health & Hospital"),
+        ("எங்க தெருவுல தண்ணி ரொம்ப பிரச்சினையா இருக்கு", "Water Supply"),
     ]
 
     passed = 0
