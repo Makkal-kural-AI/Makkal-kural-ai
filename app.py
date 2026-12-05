@@ -5,6 +5,7 @@ render_notifications_banner() and render_theme_toggle() from dashboard.py.
 """
 
 import streamlit as st
+
 from dashboard import (
     is_dark_mode,
     render_admin,
@@ -26,7 +27,7 @@ if "page" not in st.session_state:
     st.session_state.page = "Home"
 
 
-def go(page: str):
+def go(page: str) -> None:
     st.session_state.page = page
     st.rerun()
 
