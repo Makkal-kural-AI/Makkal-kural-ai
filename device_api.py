@@ -7,6 +7,9 @@ Flow:  ESP32 --(streamed 16 kHz mono 16-bit audio, POST /upload_audio)-->
 Other routes
     GET /health                       wake-up / health check
     GET /prompt?name=...&lang=ta|en   spoken prompt as raw PCM (cached in memory)
+    GET /result?request_id=...        NEW (v3.2): the saved complaint of one upload (ID in the
+                                      X-Tracking-Id header + spoken confirmation). The ESP32 uses it
+                                      when the normal reply was lost; 404 + X-Message while not saved yet.
 
 Environment variables
 ---------------------
@@ -97,7 +100,12 @@ def tts_pcm(text, lang):
     """Spoken text -> raw 16 kHz mono signed 16-bit little-endian PCM.
 
     Slightly slowed (easier for elderly listeners), loudness-normalised and
-    limited so it is loud but does not distort on the small speaker.
+    limited so it is clear but does not distort on the small speaker.
+
+    v3.2: the target was -14 LUFS (music loudness) with a -1.5 dB ceiling. That is
+    far too hot for speech on a 3 W speaker and is what made it buzz ("kir kir").
+    Speech is now -20 LUFS with a -3 dB ceiling; raise the volume on the device with
+    PLAY_GAIN_PCT instead (its soft limiter protects the speaker).
     """
     from gtts import gTTS
 
@@ -105,7 +113,7 @@ def tts_pcm(text, lang):
     gTTS(text=text, lang=lang).write_to_fp(mp3)
     proc = subprocess.run(
         ["ffmpeg", "-v", "error", "-i", "pipe:0",
-         "-af", "atempo=0.92,loudnorm=I=-14:TP=-1.5:LRA=7,alimiter=limit=0.95",
+         "-af", "atempo=0.92,loudnorm=I=-20:TP=-3:LRA=7,alimiter=limit=0.7",
          "-f", "s16le", "-ar", "16000", "-ac", "1", "pipe:1"],
         input=mp3.getvalue(), capture_output=True, check=True, timeout=60,
     )
@@ -309,6 +317,19 @@ def prompt():
         log.error("prompt failed: %s", exc)
         return fail(500, "Prompt error")
     return Response(pcm, mimetype="audio/L16")
+
+
+@app.get("/result")
+def result():
+    """Saved complaint of one upload (same X-Request-Id the device sent), for lost replies."""
+    if not authorised():
+        return fail(401, "Bad device token")
+    request_id = request.args.get("request_id", "").strip()[:64]
+    existing = find_existing(request_id)
+    if not existing:
+        return fail(404, "Not ready")
+    return success_reply(existing["tracking_id"], existing.get("category") or "Other",
+                         reply_lang(existing.get("original_language") or "ta"))
 
 
 @app.post("/upload_audio")
