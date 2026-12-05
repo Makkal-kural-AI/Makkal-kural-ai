@@ -98,7 +98,8 @@ BUCKET_COLORS = {
     "Resolved": "green",
     "Other": "gray",
 }
-CHART_COLORS = ["#2563eb", "#38bdf8", "#16a34a", "#f59e0b", "#8b5cf6", "#ef4444", "#64748b"]
+CHART_COLORS = ["#2563eb", "#38bdf8", "#16a34a", "#f59e0b", "#8b5cf6", "#ef4444", "#ec4899", "#64748b"]
+CHART_MAX_BARS = 8  # with 20+ categories, the smallest ones are grouped into one "+N more" bar
 
 # Tamil Nadu (with a small margin, so Puducherry and border towns still work).
 # Coordinates outside this box are treated as wrong and not shown on the map.
@@ -717,6 +718,10 @@ html body .mka-table .mka-pill.pending{background:rgba(239,68,68,.18);color:#fca
 html body .mka-table .mka-pill.submitted{background:rgba(59,130,246,.20);color:#93c5fd !important;-webkit-text-fill-color:#93c5fd !important}
 html body .mka-table .mka-pill.progress{background:rgba(245,158,11,.20);color:#fcd34d !important;-webkit-text-fill-color:#fcd34d !important}
 html body .mka-table .mka-pill.resolved{background:rgba(34,197,94,.20);color:#86efac !important;-webkit-text-fill-color:#86efac !important}
+/* Big Tracking ID after submitting */
+.mka-id-box{background:#09192f;border:2px dashed #4ade80;border-radius:16px;padding:16px;margin:10px 0;text-align:center;display:flex;flex-direction:column;gap:6px}
+html body .mka-id-box b{font-size:34px;letter-spacing:2px;color:#86efac !important;-webkit-text-fill-color:#86efac !important}
+html body .mka-id-box small{font-size:13px;color:#e2e8f0 !important;-webkit-text-fill-color:#e2e8f0 !important}
 /* Track page timeline */
 .mka-timeline{display:flex;align-items:flex-start;margin:6px 0 16px}
 .mka-tl-step{display:flex;flex-direction:column;align-items:center;gap:4px;min-width:84px;text-align:center}
@@ -1296,6 +1301,48 @@ def _detect_category(description: str, english: str = "") -> str | None:
 # --------------------------------------------------------------------------
 
 
+_LATIN_RE = re.compile(r"[A-Za-z]")
+
+
+def _junk_reason(text: str) -> str | None:
+    """Reason a complaint looks like noise or a test, or None if it looks real.
+
+    Catches: wrong-language speech recognition (e.g. Thai script), the same
+    word repeated over and over ("Bu da Bu da ..."), and text that is too short.
+    """
+    # Tamil vowel signs are not "alpha" in Python, so Tamil characters are counted directly.
+    letters = [ch for ch in text if ch.isalpha() or _TAMIL_RE.match(ch)]
+    if len(letters) < 5:
+        return "புகார் மிகவும் சிறியதாக உள்ளது. இன்னும் கொஞ்சம் விவரமாகச் சொல்லுங்கள். / The complaint is too short. Please add a few more details."
+    known = sum(1 for ch in letters if _TAMIL_RE.match(ch) or _LATIN_RE.match(ch))
+    if known < 0.7 * len(letters):
+        return "புகார் தமிழ் அல்லது ஆங்கிலத்தில் இல்லை. மீண்டும் பேசவும் அல்லது டைப் செய்யவும். / The complaint is not in Tamil or English. Please speak again or type it."
+    words = re.findall(r"\w+", text.lower())
+    if len(words) >= 6 and len(set(words)) / len(words) < 0.35:
+        return "ஒரே வார்த்தை மீண்டும் மீண்டும் வருகிறது. மீண்டும் தெளிவாகச் சொல்லுங்கள். / The same words repeat many times. Please say it again clearly."
+    return None
+
+
+def _looks_like_junk(text: str) -> bool:
+    """True for text that is not a real complaint: wrong script, repeated words or too short."""
+    cleaned = " ".join(_text(text).split())
+    letters = [ch for ch in cleaned if ch.isalpha()]
+    if not letters:
+        return True
+    # Only Tamil and English letters are expected (speech recognition sometimes
+    # returns Thai or other scripts by mistake).
+    known = sum(1 for ch in letters if ch.isascii() or "\u0B80" <= ch <= "\u0BFF")
+    if known / len(letters) < 0.8:
+        return True
+    words = cleaned.casefold().split()
+    if len(words) < 2 and len(cleaned) < 10:
+        return True
+    # "Bu da Bu da Bu da ..." style repetition.
+    if len(words) >= 6 and len(set(words)) / len(words) < 0.35:
+        return True
+    return False
+
+
 def render_submit() -> None:
     _inject(_BASE_CSS)
     st.markdown(
@@ -1425,6 +1472,15 @@ def render_submit() -> None:
             label_visibility="collapsed",
         )
 
+    # Complaints are anonymous: no name, phone number or login is ever asked for.
+    st.markdown(
+        '<div class="mka-loc-banner info">🔒 <span class="mka-loc-coords">'
+        "உங்கள் பெயர், மொபைல் எண் எதுவும் கேட்கப்படாது. யார் புகார் கொடுத்தார்கள் என்பது யாருக்கும் தெரியாது. "
+        "/ Your complaint is anonymous. Please do not write your name or phone number in the complaint."
+        "</span></div>",
+        unsafe_allow_html=True,
+    )
+
     # The voice block must still run before the description text area is created.
     _render_voice_input()
 
@@ -1454,6 +1510,13 @@ def render_submit() -> None:
             st.error("Village / Area Name is required. Please enter your village, town or area.")
         elif not description.strip():
             st.error("Please provide complaint details using voice or text.")
+        elif _looks_like_junk(description):
+            st.error(
+                "புகார் தெளிவாக இல்லை. தயவுசெய்து மீண்டும் தெளிவாகச் சொல்லுங்கள் அல்லது எழுதுங்கள். / "
+                "The complaint is not clear. Please speak or type it again in Tamil or English."
+            )
+        elif _junk_reason(description):
+            st.error(_junk_reason(description))
         else:
             # Saved as "Area, District" in the existing location column (no database change needed).
             clean_loc = f"{' '.join(location_name.split())}, {district}"
@@ -1505,8 +1568,30 @@ def render_submit() -> None:
         st.success(flash)
         last_id = st.session_state.get("mka_last_tracking_id")
         if last_id:
-            st.caption("Your Tracking ID (tap the copy icon to copy it):")
+            st.markdown(
+                '<div class="mka-id-box">'
+                "<small>உங்கள் Tracking ID / Your Tracking ID</small>"
+                f"<b>{_esc(last_id)}</b>"
+                "<small>இதை ஒரு காகிதத்தில் எழுதி வைத்துக்கொள்ளுங்கள் அல்லது ஸ்கிரீன்ஷாட் எடுங்கள். "
+                "இந்த எண் இல்லாமல் புகாரைப் பார்க்க முடியாது.<br>"
+                "Write this down or take a screenshot. You need it to check your complaint.</small>"
+                "</div>",
+                unsafe_allow_html=True,
+            )
             st.code(last_id, language=None)
+            st.download_button(
+                "⬇️ Save receipt / ரசீதைச் சேமிக்க",
+                data=(
+                    "Makkal Kural AI - Complaint Receipt\n"
+                    f"Tracking ID: {last_id}\n"
+                    f"Date: {datetime.now(IST).strftime('%d %b %Y, %H:%M')}\n\n"
+                    "Check status on the Track page using this Tracking ID.\n"
+                    "இந்த Tracking ID-ஐ வைத்து Track பக்கத்தில் நிலையைப் பார்க்கலாம்.\n"
+                ),
+                file_name=f"{last_id}.txt",
+                mime="text/plain",
+                key="mka_receipt_download",
+            )
         flash_warning = st.session_state.get("mka_submit_warning")
         if flash_warning:
             st.warning(flash_warning)
@@ -1543,46 +1628,58 @@ def _timeline_html(record: dict) -> str:
     return "".join(parts)
 
 
+def _track_card_html(r: dict, show_description: bool) -> str:
+    notes_html = (
+        f'<div class="mka-track-notes"><b>Resolution Notes:</b> {_esc(r["_resolution_notes"])}</div>'
+        if r["_resolution_notes"]
+        else ""
+    )
+    description_html = (
+        f'<div class="mka-track-row"><b>Description:</b> {_esc(r["_description"]) or "—"}</div>'
+        if show_description
+        else ""
+    )
+    # One string with no line breaks: an empty part used to leave a blank line,
+    # which ends the HTML block in Markdown and shows the rest as code.
+    return (
+        '<div class="mka-track-card">'
+        '<div style="display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:10px;">'
+        f'<span style="font-size:18px;font-weight:800;color:#ffffff;">🎫 {_esc(r["_tracking_id"])}</span>'
+        f"{_pill(r)}</div>"
+        f"{_timeline_html(r)}"
+        f'<div class="mka-track-row"><b>Category:</b> {_esc(r["_category"])}</div>'
+        f'<div class="mka-track-row"><b>Location:</b> {_esc(r["_location"])}</div>'
+        f"{description_html}"
+        f'<div class="mka-track-row"><b>Reported On:</b> {_esc(_date_label(r, True))}</div>'
+        f"{notes_html}"
+        "</div>"
+    )
+
+
 def render_tracking() -> None:
     _inject(_BASE_CSS)
     st.markdown(
-        """
-        <div class="mka-page-header">
-            <h1>🔎 Track Complaint Status</h1>
-            <div class="mka-page-sub">Enter your Tracking ID (for example, MKAI-123456) to check live complaint progress.</div>
-        </div>
-        """,
+        '<div class="mka-page-header">'
+        "<h1>🔎 Track Complaint Status</h1>"
+        '<div class="mka-page-sub">உங்கள் Tracking ID-ஐ உள்ளிடுங்கள் (உதாரணம்: MKAI-123456) / '
+        "Enter your Tracking ID to check your complaint.</div>"
+        "</div>",
         unsafe_allow_html=True,
     )
-    tracking_id = st.text_input("Enter your Tracking ID", placeholder="e.g., MKAI-855485", key="mka_track_input").strip()
+    tracking_id = st.text_input(
+        "Tracking ID", placeholder="e.g., MKAI-855485", key="mka_track_input"
+    ).strip().upper()
     if tracking_id:
+        if tracking_id.isdigit():
+            tracking_id = f"MKAI-{tracking_id}"  # typing just the number also works
         records = get_complaint_by_tracking_id(tracking_id)
         if records:
             for item in records:
-                r = normalise_record(item)
-                notes_html = (
-                    f'<div class="mka-track-notes"><b>Resolution Notes:</b> {_esc(r["_resolution_notes"])}</div>'
-                    if r["_resolution_notes"]
-                    else ""
-                )
-                # One string with no line breaks: an empty notes_html used to leave a
-                # blank line, which ends the HTML block in Markdown.
-                st.markdown(
-                    '<div class="mka-track-card">'
-                    '<div style="display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:10px;">'
-                    f'<span style="font-size:18px;font-weight:800;color:#ffffff;">🎫 {_esc(r["_tracking_id"])}</span>'
-                    f"{_pill(r)}</div>"
-                    f"{_timeline_html(r)}"
-                    f'<div class="mka-track-row"><b>Category:</b> {_esc(r["_category"])}</div>'
-                    f'<div class="mka-track-row"><b>Location:</b> {_esc(r["_location"])}</div>'
-                    f'<div class="mka-track-row"><b>Description:</b> {_esc(r["_description"]) or "—"}</div>'
-                    f'<div class="mka-track-row"><b>Reported On:</b> {_esc(_date_label(r, True))}</div>'
-                    f"{notes_html}"
-                    "</div>",
-                    unsafe_allow_html=True,
-                )
+                # The complaint text is never shown here: Tracking IDs are short and
+                # could be guessed, and the person who filed it already knows what it says.
+                st.markdown(_track_card_html(normalise_record(item), show_description=False), unsafe_allow_html=True)
         else:
-            st.warning("No complaint found matching that Tracking ID.")
+            st.warning("இந்த Tracking ID-க்கு புகார் எதுவும் இல்லை. எண்ணைச் சரிபார்க்கவும். / No complaint found for this Tracking ID.")
 
 
 # --------------------------------------------------------------------------
@@ -1636,7 +1733,6 @@ def render_public() -> None:
         r
         for r in records
         if _matches(r, needle, PUBLIC_SHOW_DESCRIPTION)
-        and (status_choice == "Resolved" or r["_bucket"] != "Resolved")
         and _status_matches(r, status_choice)
         and (category_choice == "All" or r["_category"].casefold() == category_choice.casefold())
     ]
@@ -1928,6 +2024,10 @@ def render_admin() -> None:
     pct = int(round((resolved / total) * 100)) if total > 0 else 0
 
     cat_items = _group_counts([r["_category"] for r in records])
+    category_count = len(cat_items)
+    if len(cat_items) > CHART_MAX_BARS:
+        rest = cat_items[CHART_MAX_BARS - 1 :]
+        cat_items = cat_items[: CHART_MAX_BARS - 1] + [(f"+{len(rest)} more", sum(n for _, n in rest))]
     trend_pts, undated_count = _trend_points(records, days=7)
     undated_note = (
         f"<div class='mka-note'>{undated_count} record(s) have no timestamp and are excluded from the daily trend.</div>"
@@ -1944,7 +2044,7 @@ def render_admin() -> None:
             _kpi_html(total, pending, in_progress, resolved, pct),
             '<div class="mka-grid2">',
             '<div class="mka-card">',
-            f'<div class="mka-card-head">Complaints by Category <small>{len(cat_items)} categories</small></div>',
+            f'<div class="mka-card-head">Complaints by Category <small>{category_count} categories</small></div>',
             _bar_chart_svg(cat_items),
             "</div>",
             '<div class="mka-card">',
