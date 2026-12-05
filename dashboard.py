@@ -1507,6 +1507,7 @@ def render_submit() -> None:
         help="Type your complaint, or use the microphone above and edit the recognised text here. "
         "Press Ctrl+Enter or click outside the box to see the detected category.",
     )
+    st.caption("எழுதி முடித்ததும் பெட்டிக்கு வெளியே தொடவும் — Category தானாக மாறும். / Tap outside the box when done; the category updates.")
     english_version = render_english_review(description, _translate_to_english)
 
     # Live preview of the category (updates as soon as the complaint text is entered).
@@ -1552,6 +1553,13 @@ def render_submit() -> None:
                     final_category = classify_complaint(original_for_db)
 
             trk_id = f"MKAI-{secrets.randbelow(900000) + 100000}"
+            for _ in range(5):
+                try:
+                    if not get_complaint_by_tracking_id(trk_id):
+                        break
+                except Exception:
+                    break
+                trk_id = f"MKAI-{secrets.randbelow(900000) + 100000}"
             payload = {
                 "tracking_id": trk_id,
                 "category": final_category,
@@ -1787,13 +1795,48 @@ def _keys_match(supplied: str, expected: str) -> bool:
     return hmac.compare_digest(supplied.encode("utf-8"), expected.encode("utf-8"))
 
 
+@st.cache_resource(show_spinner=False)
+def _attempt_store() -> dict:
+    """Server-side memory of failed admin attempts, so refreshing the page does not reset them."""
+    return {"lock": threading.Lock(), "data": {}}
+
+
+def _client_key() -> str:
+    """Visitor address (Render passes it in X-Forwarded-For); 'unknown' if not available."""
+    try:
+        forwarded = st.context.headers.get("X-Forwarded-For", "")
+        first = forwarded.split(",")[0].strip()
+        return first or "unknown"
+    except Exception:
+        return "unknown"
+
+
+def _load_attempts() -> None:
+    store = _attempt_store()
+    with store["lock"]:
+        record = store["data"].get(_client_key(), {"failed": 0, "until": 0.0})
+    st.session_state["mka_failed_attempts"] = record["failed"]
+    st.session_state["mka_lockout_until"] = record["until"]
+
+
+def _save_attempts() -> None:
+    store = _attempt_store()
+    with store["lock"]:
+        store["data"][_client_key()] = {
+            "failed": st.session_state["mka_failed_attempts"],
+            "until": st.session_state["mka_lockout_until"],
+        }
+
+
 def _render_admin_login() -> None:
     _inject(_BASE_CSS, _LOGIN_CSS)
+    _load_attempts()
     now = time.time()
 
     if st.session_state["mka_lockout_until"] and now >= st.session_state["mka_lockout_until"]:
         st.session_state["mka_lockout_until"] = 0.0
         st.session_state["mka_failed_attempts"] = 0
+        _save_attempts()
 
     locked = now < st.session_state["mka_lockout_until"]
     remaining = int(math.ceil(st.session_state["mka_lockout_until"] - now)) if locked else 0
@@ -1835,14 +1878,17 @@ def _render_admin_login() -> None:
         st.session_state["mka_admin_authenticated"] = True
         st.session_state["mka_failed_attempts"] = 0
         st.session_state["mka_lockout_until"] = 0.0
+        _save_attempts()
         st.rerun()
     else:
         st.session_state["mka_failed_attempts"] += 1
         attempts = st.session_state["mka_failed_attempts"]
         if attempts >= MAX_FAILED_ATTEMPTS:
             st.session_state["mka_lockout_until"] = time.time() + LOCKOUT_SECONDS
+            _save_attempts()
             st.error(f"Maximum attempts exceeded. Locked for {LOCKOUT_SECONDS} seconds.")
         else:
+            _save_attempts()
             st.error(f"Incorrect access key. ({attempts}/{MAX_FAILED_ATTEMPTS} failed attempts)")
 
 
