@@ -693,6 +693,22 @@ div[role="radiogroup"] label *,
 html body [data-testid="stMarkdownContainer"] span.mka-req{color:#ef4444 !important;-webkit-text-fill-color:#ef4444 !important;font-weight:900;text-shadow:none !important}
 :where(html, body)[data-theme="light"] .mka-req-label{color:#172033;text-shadow:none}
 
+/* Alert boxes: always a dark card with white text, in light and dark mode. */
+html body [data-testid="stAlert"],
+html body [data-testid="stAlertContainer"] {
+    background-color: #0e2442 !important;
+    border: 1px solid rgba(197, 228, 255, 0.45) !important;
+    border-radius: 12px !important;
+    opacity: 1 !important;
+}
+html body [data-testid="stAlert"] [data-testid="stMarkdownContainer"] :is(p, span, li, strong, b, div),
+html body [data-testid="stAlert"] :is(p, span, div, svg) {
+    color: #ffffff !important;
+    -webkit-text-fill-color: #ffffff !important;
+    opacity: 1 !important;
+    text-shadow: none !important;
+}
+
 @media (max-width:900px){.mka-kpis{grid-template-columns:repeat(2,minmax(0,1fr))}.mka-kpi.donut{grid-column:1/-1}.mka-grid2{grid-template-columns:1fr}}
 /* ---- Dark glass theme: admin dashboard, tables, notifications, timeline ----
    "html body" + !important so the light-mode text rules above cannot turn
