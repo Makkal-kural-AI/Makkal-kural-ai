@@ -359,10 +359,14 @@ def _chart_frame(top: int, step: int, width: int, height: int, left: int, right:
 def _bar_chart_svg(items: list[tuple[str, int]]) -> str:
     if not items:
         return '<div class="mka-empty-chart">No data yet</div>'
-    width, height, left, right, ptop, bottom = 420, 230, 38, 10, 16, 40
+    width, left, right, ptop = 420, 38, 10, 16
+    slot = (width - left - right) / len(items)
+    # Tilt the labels when they are wider than their slot, so they never overlap.
+    rotate = max(len(_shorten(label, 14)) for label, _ in items) * 6.2 > slot
+    bottom = 64 if rotate else 40
+    height = 254 if rotate else 230  # keeps the bars the same height
     step, top = _axis(max(v for _, v in items))
     plot_h = height - ptop - bottom
-    slot = (width - left - right) / len(items)
     bar_w = min(48, slot * 0.58)
     parts = [_chart_frame(top, step, width, height, left, right, ptop, bottom)]
     for i, (label, value) in enumerate(items):
@@ -373,8 +377,18 @@ def _bar_chart_svg(items: list[tuple[str, int]]) -> str:
         parts.append(
             f'<rect x="{x:.1f}" y="{y:.1f}" width="{bar_w:.1f}" height="{h:.1f}" rx="3" fill="{color}"/>'
             f'<text x="{x + bar_w / 2:.1f}" y="{y - 4:.1f}" text-anchor="middle" font-size="11" font-weight="700" fill="#0f172a">{value}</text>'
-            f'<text x="{x + bar_w / 2:.1f}" y="{height - bottom + 16}" text-anchor="middle" font-size="11" fill="#475569">{_esc(_shorten(label, 12))}</text>'
         )
+        cx = x + bar_w / 2
+        if rotate:
+            ly = height - bottom + 12
+            parts.append(
+                f'<text x="{cx:.1f}" y="{ly}" text-anchor="end" font-size="10.5" fill="#475569" '
+                f'transform="rotate(-35 {cx:.1f} {ly})">{_esc(_shorten(label, 14))}</text>'
+            )
+        else:
+            parts.append(
+                f'<text x="{cx:.1f}" y="{height - bottom + 16}" text-anchor="middle" font-size="11" fill="#475569">{_esc(_shorten(label, 12))}</text>'
+            )
     return f'<svg viewBox="0 0 {width} {height}" role="img" aria-label="Complaints by category" style="width:100%;height:auto">{"".join(parts)}</svg>'
 
 
@@ -648,6 +662,10 @@ html body [data-testid="stMarkdownContainer"] span.mka-req{color:#ef4444 !import
 :where(html, body)[data-theme="light"] .mka-req-label{color:#172033;text-shadow:none}
 
 @media (max-width:900px){.mka-kpis{grid-template-columns:repeat(2,minmax(0,1fr))}.mka-kpi.donut{grid-column:1/-1}.mka-grid2{grid-template-columns:1fr}}
+/* Admin sheet: dark text on the light cards (the generic white markdown-span rule hid the KPI labels). */
+.mka-sheet .mka-kpi span{color:#475569 !important;-webkit-text-fill-color:#475569 !important;text-shadow:none !important;font-weight:600}
+.mka-sheet .mka-kpi b,.mka-sheet .mka-card-head{color:#0f172a !important;-webkit-text-fill-color:#0f172a !important;text-shadow:none !important}
+.mka-sheet .mka-card-head small,.mka-sheet .mka-note{color:#475569 !important;-webkit-text-fill-color:#475569 !important;text-shadow:none !important}
 </style>
 """
 
@@ -1476,6 +1494,16 @@ def _public_table_html(records: list[dict]) -> str:
     return f'<div class="mka-tablewrap"><table class="mka-table"><thead>{head}</thead><tbody>{"".join(body)}</tbody></table></div>'
 
 
+def _status_matches(record: dict, choice: str) -> bool:
+    """Status filter. "Submitted" is a sub-group of Pending, so it is matched on the
+    exact status text; "Pending" covers everything still awaiting action."""
+    if choice == "All":
+        return True
+    if choice == "Submitted":
+        return record["_status"].strip().lower() == "submitted"
+    return record["_bucket"] == choice
+
+
 def render_public() -> None:
     _inject(_BASE_CSS)
     st.markdown(_panel_title("📋", "Public Complaints & Interactive Map"), unsafe_allow_html=True)
@@ -1489,7 +1517,7 @@ def render_public() -> None:
 
     f1, f2, f3 = st.columns([3, 2, 2])
     search = f1.text_input("Search", placeholder="Search by ID, category or area", key="pub_search")
-    status_choice = f2.selectbox("Status", ["All", "Pending", "In Progress", "Resolved"], key="pub_status")
+    status_choice = f2.selectbox("Status", ["All", "Submitted", "Pending", "In Progress", "Resolved"], key="pub_status")
     categories = ["All"] + [label for label, _ in _group_counts([r["_category"] for r in records])]
     category_choice = f3.selectbox("Category", categories, key="pub_category")
 
@@ -1499,7 +1527,7 @@ def render_public() -> None:
         for r in records
         if _matches(r, needle, PUBLIC_SHOW_DESCRIPTION)
         and (status_choice == "Resolved" or r["_bucket"] != "Resolved")
-        and (status_choice == "All" or r["_bucket"] == status_choice)
+        and _status_matches(r, status_choice)
         and (category_choice == "All" or r["_category"].casefold() == category_choice.casefold())
     ]
 
@@ -1800,28 +1828,28 @@ def render_admin() -> None:
         else ""
     )
 
-    st.markdown(
-        f"""
-        <style>
-        .mka-sheet [data-testid="stMarkdownContainer"]:empty {{ display: none; }}
-        </style>
-        <div class="mka-sheet">
-            {_kpi_html(total, pending, in_progress, resolved, pct)}
-            <div class="mka-grid2">
-                <div class="mka-card">
-                    <div class="mka-card-head">Complaints by Category <small>{len(cat_items)} categories</small></div>
-                    {_bar_chart_svg(cat_items)}
-                </div>
-                <div class="mka-card">
-                    <div class="mka-card-head">Reports Received (7 Days) <small>IST</small></div>
-                    {_line_chart_svg(trend_pts)}
-                    {undated_note}
-                </div>
-            </div>
-        </div>
-        """,
-        unsafe_allow_html=True,
+    # Built as one string with no line breaks. The old indented triple-quoted
+    # version left a blank line when undated_note was empty; Markdown ends the
+    # HTML block there and showed the closing </div> tags as a code block.
+    sheet_html = "".join(
+        [
+            '<div class="mka-sheet">',
+            _kpi_html(total, pending, in_progress, resolved, pct),
+            '<div class="mka-grid2">',
+            '<div class="mka-card">',
+            f'<div class="mka-card-head">Complaints by Category <small>{len(cat_items)} categories</small></div>',
+            _bar_chart_svg(cat_items),
+            "</div>",
+            '<div class="mka-card">',
+            '<div class="mka-card-head">Reports Received (7 Days) <small>IST</small></div>',
+            _line_chart_svg(trend_pts),
+            undated_note,
+            "</div>",
+            "</div>",
+            "</div>",
+        ]
     )
+    st.markdown(sheet_html, unsafe_allow_html=True)
 
     st.markdown('<div class="mka-section">📋 All Registered Complaints</div>', unsafe_allow_html=True)
     if records:
