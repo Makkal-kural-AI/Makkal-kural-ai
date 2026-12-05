@@ -100,6 +100,21 @@ BUCKET_COLORS = {
 }
 CHART_COLORS = ["#2563eb", "#38bdf8", "#16a34a", "#f59e0b", "#8b5cf6", "#ef4444", "#64748b"]
 
+# Tamil Nadu (with a small margin, so Puducherry and border towns still work).
+# Coordinates outside this box are treated as wrong and not shown on the map.
+TN_BOUNDS = (7.8, 13.9, 75.9, 80.6)  # min lat, max lat, min lon, max lon
+
+TN_DISTRICTS = [
+    "Ariyalur", "Chengalpattu", "Chennai", "Coimbatore", "Cuddalore", "Dharmapuri",
+    "Dindigul", "Erode", "Kallakurichi", "Kancheepuram", "Kanniyakumari", "Karur",
+    "Krishnagiri", "Madurai", "Mayiladuthurai", "Nagapattinam", "Namakkal", "Nilgiris",
+    "Perambalur", "Pudukkottai", "Ramanathapuram", "Ranipet", "Salem", "Sivaganga",
+    "Tenkasi", "Thanjavur", "Theni", "Thoothukudi", "Tiruchirappalli", "Tirunelveli",
+    "Tirupathur", "Tiruppur", "Tiruvallur", "Tiruvannamalai", "Tiruvarur", "Vellore",
+    "Viluppuram", "Virudhunagar",
+]
+DISTRICT_PLACEHOLDER = "Select district"
+
 # Fast instant coordinates for common localities (case-insensitive keys)
 KNOWN_LOCATIONS: dict[str, tuple[float, float]] = {
     "chennai": (13.0827, 80.2707),
@@ -156,17 +171,29 @@ def _first_coord(row: dict, names: tuple, low: float, high: float):
     return None
 
 
+def _in_tamil_nadu(lat, lon) -> bool:
+    if lat is None or lon is None:
+        return False
+    min_lat, max_lat, min_lon, max_lon = TN_BOUNDS
+    return min_lat <= lat <= max_lat and min_lon <= lon <= max_lon
+
+
 def _nominatim_lookup(query_text: str) -> tuple[float | None, float | None]:
+    """Search India only, and accept only a result that lies inside Tamil Nadu."""
     try:
         query = quote(query_text)
-        url = f"https://nominatim.openstreetmap.org/search?q={query}&format=json&limit=1"
+        min_lat, max_lat, min_lon, max_lon = TN_BOUNDS
+        url = (
+            f"https://nominatim.openstreetmap.org/search?q={query}&format=json&limit=1"
+            f"&countrycodes=in&viewbox={min_lon},{max_lat},{max_lon},{min_lat}&bounded=1"
+        )
         req = Request(url, headers={"User-Agent": "MakkalKuralAI/1.0 (contact@makkalkural.ai)"})
         with urlopen(req, timeout=4) as resp:
             data = json.loads(resp.read().decode("utf-8"))
             if data:
                 lat = _coord(data[0].get("lat"), -90, 90)
                 lon = _coord(data[0].get("lon"), -180, 180)
-                if lat is not None and lon is not None:
+                if _in_tamil_nadu(lat, lon):
                     return lat, lon
     except Exception:
         pass
@@ -188,15 +215,18 @@ def resolve_coordinates(place_name: str) -> tuple[float | None, float | None]:
         if known_key in key or key in known_key:
             return coords
 
-    lat, lon = _nominatim_lookup(f"{cleaned}, Tamil Nadu, India")
+    # Every search is limited to Tamil Nadu. There is no worldwide fallback any
+    # more: that is what put pins in Spain and in the sea.
+    lat, lon = _nominatim_lookup(f"{cleaned}, Tamil Nadu")
     if lat is not None and lon is not None:
         return lat, lon
 
-    lat, lon = _nominatim_lookup(f"{cleaned}, India")
-    if lat is not None and lon is not None:
-        return lat, lon
-
-    return _nominatim_lookup(cleaned)
+    # "Murugan street, Ranipet" -> also try just the last part (the district).
+    if "," in cleaned:
+        last_part = cleaned.rsplit(",", 1)[1].strip()
+        if last_part and last_part.casefold() != key:
+            return resolve_coordinates(last_part)
+    return None, None
 
 
 def _parse_dt(value):
@@ -227,7 +257,8 @@ def normalise_record(row: dict) -> dict:
     """Normalises field names so tables, filters and maps never see None/NaN."""
     lat = _first_coord(row, ("latitude", "lat"), -90, 90)
     lon = _first_coord(row, ("longitude", "lng", "lon"), -180, 180)
-    if lat is None or lon is None or (lat == 0 and lon == 0):
+    if not _in_tamil_nadu(lat, lon):
+        # Missing, (0, 0), or a wrong pin saved earlier outside Tamil Nadu.
         lat, lon = None, None
 
     location = _text(row.get("location"), "Not provided")
@@ -350,8 +381,8 @@ def _chart_frame(top: int, step: int, width: int, height: int, left: int, right:
     for tick in range(0, top + 1, step):
         y = ptop + plot_h - plot_h * tick / top
         parts.append(
-            f'<line x1="{left}" y1="{y:.1f}" x2="{width - right}" y2="{y:.1f}" stroke="#e5eaf2" stroke-width="1"/>'
-            f'<text x="{left - 6}" y="{y + 4:.1f}" text-anchor="end" font-size="11" fill="#64748b">{tick}</text>'
+            f'<line x1="{left}" y1="{y:.1f}" x2="{width - right}" y2="{y:.1f}" stroke="rgba(255,255,255,.10)" stroke-width="1"/>'
+            f'<text x="{left - 6}" y="{y + 4:.1f}" text-anchor="end" font-size="11" fill="#94a3b8">{tick}</text>'
         )
     return "".join(parts)
 
@@ -376,18 +407,18 @@ def _bar_chart_svg(items: list[tuple[str, int]]) -> str:
         color = CHART_COLORS[i % len(CHART_COLORS)]
         parts.append(
             f'<rect x="{x:.1f}" y="{y:.1f}" width="{bar_w:.1f}" height="{h:.1f}" rx="3" fill="{color}"/>'
-            f'<text x="{x + bar_w / 2:.1f}" y="{y - 4:.1f}" text-anchor="middle" font-size="11" font-weight="700" fill="#0f172a">{value}</text>'
+            f'<text x="{x + bar_w / 2:.1f}" y="{y - 4:.1f}" text-anchor="middle" font-size="11" font-weight="700" fill="#f8fafc">{value}</text>'
         )
         cx = x + bar_w / 2
         if rotate:
             ly = height - bottom + 12
             parts.append(
-                f'<text x="{cx:.1f}" y="{ly}" text-anchor="end" font-size="10.5" fill="#475569" '
+                f'<text x="{cx:.1f}" y="{ly}" text-anchor="end" font-size="10.5" fill="#cbd5e1" '
                 f'transform="rotate(-35 {cx:.1f} {ly})">{_esc(_shorten(label, 14))}</text>'
             )
         else:
             parts.append(
-                f'<text x="{cx:.1f}" y="{height - bottom + 16}" text-anchor="middle" font-size="11" fill="#475569">{_esc(_shorten(label, 12))}</text>'
+                f'<text x="{cx:.1f}" y="{height - bottom + 16}" text-anchor="middle" font-size="11" fill="#cbd5e1">{_esc(_shorten(label, 12))}</text>'
             )
     return f'<svg viewBox="0 0 {width} {height}" role="img" aria-label="Complaints by category" style="width:100%;height:auto">{"".join(parts)}</svg>'
 
@@ -410,13 +441,13 @@ def _line_chart_svg(points: list[tuple[str, int]]) -> str:
     area = f"{coords[0][0]:.1f},{base} {line} {coords[-1][0]:.1f},{base}"
     parts = [
         _chart_frame(top, step, width, height, left, right, ptop, bottom),
-        f'<polygon points="{area}" fill="rgba(37,99,235,.14)"/>',
-        f'<polyline points="{line}" fill="none" stroke="#2563eb" stroke-width="2.5" stroke-linejoin="round" stroke-linecap="round"/>',
+        f'<polygon points="{area}" fill="rgba(96,165,250,.18)"/>',
+        f'<polyline points="{line}" fill="none" stroke="#60a5fa" stroke-width="2.5" stroke-linejoin="round" stroke-linecap="round"/>',
     ]
     for (label, value), (x, y) in zip(points, coords):
         parts.append(
-            f'<circle cx="{x:.1f}" cy="{y:.1f}" r="3.5" fill="#fff" stroke="#2563eb" stroke-width="2"/>'
-            f'<text x="{x:.1f}" y="{height - bottom + 16}" text-anchor="middle" font-size="11" fill="#475569">{_esc(label)}</text>'
+            f'<circle cx="{x:.1f}" cy="{y:.1f}" r="3.5" fill="#0b1a30" stroke="#60a5fa" stroke-width="2"/>'
+            f'<text x="{x:.1f}" y="{height - bottom + 16}" text-anchor="middle" font-size="11" fill="#cbd5e1">{_esc(label)}</text>'
         )
     return f'<svg viewBox="0 0 {width} {height}" role="img" aria-label="Reports received per day" style="width:100%;height:auto">{"".join(parts)}</svg>'
 
@@ -427,13 +458,13 @@ def _donut_svg(percent: int) -> str:
     arc = ""
     if percent > 0:
         arc = (
-            f'<circle cx="42" cy="42" r="{radius}" fill="none" stroke="#16a34a" stroke-width="9" '
+            f'<circle cx="42" cy="42" r="{radius}" fill="none" stroke="#4ade80" stroke-width="9" '
             f'stroke-linecap="round" stroke-dasharray="{circumference * percent / 100:.2f} {circumference:.2f}" '
             f'transform="rotate(-90 42 42)"/>'
         )
     return (
         '<svg viewBox="0 0 84 84" width="84" height="84" role="img" aria-label="Completion rate">'
-        f'<circle cx="42" cy="42" r="{radius}" fill="none" stroke="#e2e8f0" stroke-width="9"/>{arc}'
+        f'<circle cx="42" cy="42" r="{radius}" fill="none" stroke="rgba(255,255,255,.14)" stroke-width="9"/>{arc}'
         '<circle cx="42" cy="42" r="17" fill="#16a34a"/>'
         '<path d="M34 42l6 6 11-12" fill="none" stroke="#fff" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>'
         "</svg>"
@@ -662,10 +693,41 @@ html body [data-testid="stMarkdownContainer"] span.mka-req{color:#ef4444 !import
 :where(html, body)[data-theme="light"] .mka-req-label{color:#172033;text-shadow:none}
 
 @media (max-width:900px){.mka-kpis{grid-template-columns:repeat(2,minmax(0,1fr))}.mka-kpi.donut{grid-column:1/-1}.mka-grid2{grid-template-columns:1fr}}
-/* Admin sheet: dark text on the light cards (the generic white markdown-span rule hid the KPI labels). */
-.mka-sheet .mka-kpi span{color:#475569 !important;-webkit-text-fill-color:#475569 !important;text-shadow:none !important;font-weight:600}
-.mka-sheet .mka-kpi b,.mka-sheet .mka-card-head{color:#0f172a !important;-webkit-text-fill-color:#0f172a !important;text-shadow:none !important}
-.mka-sheet .mka-card-head small,.mka-sheet .mka-note{color:#475569 !important;-webkit-text-fill-color:#475569 !important;text-shadow:none !important}
+/* ---- Dark glass theme: admin dashboard, tables, notifications, timeline ----
+   "html body" + !important so the light-mode text rules above cannot turn
+   this text dark on a dark card. */
+html body .mka-sheet{background:rgba(9,25,47,.72) !important;border:1px solid rgba(197,228,255,.22);backdrop-filter:blur(8px);-webkit-backdrop-filter:blur(8px)}
+html body .mka-sheet .mka-kpi,html body .mka-card{background:rgba(255,255,255,.06) !important;border:1px solid rgba(255,255,255,.10);box-shadow:none}
+html body .mka-sheet .mka-kpi.pending{background:rgba(239,68,68,.16) !important;border-color:rgba(239,68,68,.35)}
+html body .mka-sheet .mka-kpi.progress{background:rgba(245,158,11,.16) !important;border-color:rgba(245,158,11,.35)}
+html body .mka-sheet .mka-kpi.resolved{background:rgba(34,197,94,.16) !important;border-color:rgba(34,197,94,.35)}
+html body .mka-sheet .mka-kpi span,html body .mka-sheet .mka-note{color:#cbd5e1 !important;-webkit-text-fill-color:#cbd5e1 !important;text-shadow:none !important;font-weight:600}
+html body .mka-sheet .mka-kpi b,html body .mka-card .mka-card-head,html body .mka-card .mka-card-head span{color:#ffffff !important;-webkit-text-fill-color:#ffffff !important;text-shadow:none !important}
+html body .mka-card .mka-card-head small{background:rgba(255,255,255,.10) !important;color:#cbd5e1 !important;-webkit-text-fill-color:#cbd5e1 !important}
+html body .mka-card{color:#e2e8f0}
+html body .mka-card :is(div,b){color:inherit}
+html body .mka-sheet .mka-empty-chart{color:#94a3b8 !important;-webkit-text-fill-color:#94a3b8 !important}
+html body .mka-noti-panel{margin:10px 0 14px 0;background:rgba(9,25,47,.92) !important}
+html body .mka-tablewrap{background:rgba(9,25,47,.80) !important;border:1px solid rgba(197,228,255,.22);box-shadow:0 8px 24px rgba(0,0,0,.35);backdrop-filter:blur(8px);-webkit-backdrop-filter:blur(8px)}
+html body .mka-table th{background:#0e2442 !important;color:#93c5fd !important;-webkit-text-fill-color:#93c5fd !important;text-shadow:none !important}
+html body .mka-table td{background:transparent !important;border-top:1px solid rgba(255,255,255,.08) !important;color:#f1f5f9 !important;-webkit-text-fill-color:#f1f5f9 !important;text-shadow:none !important}
+html body .mka-table tr:hover td{background:rgba(255,255,255,.05) !important}
+html body .mka-table td.muted,html body .mka-table small{color:#94a3b8 !important;-webkit-text-fill-color:#94a3b8 !important}
+html body .mka-table .mka-pill.pending{background:rgba(239,68,68,.18);color:#fca5a5 !important;-webkit-text-fill-color:#fca5a5 !important}
+html body .mka-table .mka-pill.submitted{background:rgba(59,130,246,.20);color:#93c5fd !important;-webkit-text-fill-color:#93c5fd !important}
+html body .mka-table .mka-pill.progress{background:rgba(245,158,11,.20);color:#fcd34d !important;-webkit-text-fill-color:#fcd34d !important}
+html body .mka-table .mka-pill.resolved{background:rgba(34,197,94,.20);color:#86efac !important;-webkit-text-fill-color:#86efac !important}
+/* Track page timeline */
+.mka-timeline{display:flex;align-items:flex-start;margin:6px 0 16px}
+.mka-tl-step{display:flex;flex-direction:column;align-items:center;gap:4px;min-width:84px;text-align:center}
+.mka-tl-dot{width:40px;height:40px;border-radius:50%;display:flex;align-items:center;justify-content:center;font-size:18px;background:rgba(255,255,255,.08);border:2px solid rgba(255,255,255,.2)}
+.mka-tl-step.done .mka-tl-dot{background:rgba(34,197,94,.22);border-color:#4ade80}
+.mka-tl-step.current .mka-tl-dot{background:rgba(96,165,250,.25);border-color:#60a5fa;box-shadow:0 0 0 4px rgba(96,165,250,.18)}
+html body .mka-tl-step b{font-size:13px;color:#ffffff !important;-webkit-text-fill-color:#ffffff !important}
+html body .mka-tl-step.todo b{color:#94a3b8 !important;-webkit-text-fill-color:#94a3b8 !important}
+html body .mka-tl-step small{font-size:11px;color:#cbd5e1 !important;-webkit-text-fill-color:#cbd5e1 !important}
+.mka-tl-line{flex:1;height:3px;margin-top:19px;background:rgba(255,255,255,.15);border-radius:2px}
+.mka-tl-line.done{background:#4ade80}
 </style>
 """
 
@@ -1249,11 +1311,17 @@ def render_submit() -> None:
     if st.session_state.pop("mka_clear_form", False):
         st.session_state["mka_description"] = ""
         st.session_state["mka_location_name"] = ""
+        st.session_state["mka_district"] = DISTRICT_PLACEHOLDER
         st.session_state["mka_category"] = AUTO_CATEGORY
     st.session_state.setdefault("mka_description", "")
     st.session_state.setdefault("mka_location_name", "")
 
-    current_loc_text = _text(st.session_state.get("mka_location_name"))
+    current_district = _text(st.session_state.get("mka_district"))
+    if current_district == DISTRICT_PLACEHOLDER:
+        current_district = ""
+    current_loc_text = ", ".join(
+        part for part in (_text(st.session_state.get("mka_location_name")), current_district) if part
+    )
     typed_lat, typed_lon = resolve_coordinates(current_loc_text) if current_loc_text else (None, None)
 
     selected_lat, selected_lon = None, None
@@ -1332,17 +1400,30 @@ def render_submit() -> None:
         format_func=_category_label,
     )
 
-    # Mandatory field: custom label so the red star stays red in dark and light mode.
-    st.markdown(
-        '<p class="mka-req-label">Village / Area Name <span class="mka-req">*</span></p>',
-        unsafe_allow_html=True,
-    )
-    location_name = st.text_input(
-        "Village / Area Name",
-        placeholder="Type any area, town, or village (e.g., Velachery, Avadi, Madurai, Kanchipuram)",
-        key="mka_location_name",
-        label_visibility="collapsed",
-    )
+    # Mandatory fields: custom labels so the red star stays red in dark and light mode.
+    dist_col, area_col = st.columns([2, 3])
+    with dist_col:
+        st.markdown(
+            '<p class="mka-req-label">District <span class="mka-req">*</span></p>',
+            unsafe_allow_html=True,
+        )
+        district = st.selectbox(
+            "District",
+            [DISTRICT_PLACEHOLDER] + TN_DISTRICTS,
+            key="mka_district",
+            label_visibility="collapsed",
+        )
+    with area_col:
+        st.markdown(
+            '<p class="mka-req-label">Village / Area / Street <span class="mka-req">*</span></p>',
+            unsafe_allow_html=True,
+        )
+        location_name = st.text_input(
+            "Village / Area / Street",
+            placeholder="e.g., Velachery, Murugan Street, Avadi",
+            key="mka_location_name",
+            label_visibility="collapsed",
+        )
 
     # The voice block must still run before the description text area is created.
     _render_voice_input()
@@ -1367,12 +1448,15 @@ def render_submit() -> None:
             )
 
     if st.button("Submit Complaint", type="primary", use_container_width=True, key="mka_submit_button"):
-        if not location_name.strip():
+        if district == DISTRICT_PLACEHOLDER:
+            st.error("Please select your district.")
+        elif not location_name.strip():
             st.error("Village / Area Name is required. Please enter your village, town or area.")
         elif not description.strip():
             st.error("Please provide complaint details using voice or text.")
         else:
-            clean_loc = location_name.strip()
+            # Saved as "Area, District" in the existing location column (no database change needed).
+            clean_loc = f"{' '.join(location_name.split())}, {district}"
             final_lat, final_lon = selected_lat, selected_lon
             if (final_lat is None or final_lon is None) and clean_loc:
                 auto_lat, auto_lon = resolve_coordinates(clean_loc)
@@ -1432,6 +1516,33 @@ def render_submit() -> None:
             st.rerun()
 
 
+def _timeline_html(record: dict) -> str:
+    """Submitted -> In Progress -> Resolved, like a delivery tracker."""
+    bucket = record["_bucket"]
+    reached = {"Resolved": 3, "In Progress": 2}.get(bucket, 1)
+    updated = _parse_dt(record.get("updated_at"))
+    steps = [
+        ("📝", "Submitted", _date_label(record)),
+        ("🛠️", "In Progress", ""),
+        ("✅", "Resolved", ""),
+    ]
+    if updated is not None and reached > 1:
+        icon, label, _ = steps[reached - 1]
+        steps[reached - 1] = (icon, label, updated.strftime("%d %b %Y"))
+    parts = ['<div class="mka-timeline">']
+    for i, (icon, label, when) in enumerate(steps, start=1):
+        state = "done" if i < reached else "current" if i == reached else "todo"
+        if i > 1:
+            parts.append(f'<div class="mka-tl-line {"done" if i <= reached else ""}"></div>')
+        when_html = f"<small>{_esc(when)}</small>" if when and when != "—" else "<small>&nbsp;</small>"
+        parts.append(
+            f'<div class="mka-tl-step {state}"><div class="mka-tl-dot">{icon}</div>'
+            f"<b>{_esc(label)}</b>{when_html}</div>"
+        )
+    parts.append("</div>")
+    return "".join(parts)
+
+
 def render_tracking() -> None:
     _inject(_BASE_CSS)
     st.markdown(
@@ -1454,21 +1565,20 @@ def render_tracking() -> None:
                     if r["_resolution_notes"]
                     else ""
                 )
+                # One string with no line breaks: an empty notes_html used to leave a
+                # blank line, which ends the HTML block in Markdown.
                 st.markdown(
-                    f"""
-                    <div class="mka-track-card">
-                        <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:10px;">
-                            <span style="font-size:18px;font-weight:800;color:#ffffff;">🎫 {_esc(r['_tracking_id'])}</span>
-                            {_pill(r)}
-                        </div>
-                        <div class="mka-track-row"><b>Status:</b> {_esc(r['_status'])}</div>
-                        <div class="mka-track-row"><b>Category:</b> {_esc(r['_category'])}</div>
-                        <div class="mka-track-row"><b>Location:</b> {_esc(r['_location'])}</div>
-                        <div class="mka-track-row"><b>Description:</b> {_esc(r['_description']) or '—'}</div>
-                        <div class="mka-track-row"><b>Reported On:</b> {_esc(_date_label(r, True))}</div>
-                        {notes_html}
-                    </div>
-                    """,
+                    '<div class="mka-track-card">'
+                    '<div style="display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:10px;">'
+                    f'<span style="font-size:18px;font-weight:800;color:#ffffff;">🎫 {_esc(r["_tracking_id"])}</span>'
+                    f"{_pill(r)}</div>"
+                    f"{_timeline_html(r)}"
+                    f'<div class="mka-track-row"><b>Category:</b> {_esc(r["_category"])}</div>'
+                    f'<div class="mka-track-row"><b>Location:</b> {_esc(r["_location"])}</div>'
+                    f'<div class="mka-track-row"><b>Description:</b> {_esc(r["_description"]) or "—"}</div>'
+                    f'<div class="mka-track-row"><b>Reported On:</b> {_esc(_date_label(r, True))}</div>'
+                    f"{notes_html}"
+                    "</div>",
                     unsafe_allow_html=True,
                 )
         else:
@@ -1624,7 +1734,7 @@ def _render_admin_login() -> None:
             st.error(f"Incorrect access key. ({attempts}/{MAX_FAILED_ATTEMPTS} failed attempts)")
 
 
-def _render_admin_notifications(records: list[dict]) -> None:
+def _render_admin_notifications(records: list[dict], bell_slot) -> None:
     """Single Notifications button; clicking it expands/collapses all notifications."""
     pending_rows = [r for r in records if r["_bucket"] == "Pending"]
     progress_rows = [r for r in records if r["_bucket"] == "In Progress"]
@@ -1635,11 +1745,10 @@ def _render_admin_notifications(records: list[dict]) -> None:
     ]
 
     total_alerts = len(pending_rows) + len(progress_rows) + len(missing_coords)
-    btn_label = f"🔔 Notifications ({total_alerts})" if total_alerts else "🔔 Notifications (0)"
+    btn_label = f"🔔 {total_alerts}"
 
-    btn_col, _ = st.columns([2.2, 5.8])
-    with btn_col:
-        if st.button(btn_label, use_container_width=True, key="mka_admin_noti_btn"):
+    with bell_slot:
+        if st.button(btn_label, use_container_width=True, key="mka_admin_noti_btn", help="Notifications"):
             st.session_state["mka_show_admin_noti"] = not st.session_state.get("mka_show_admin_noti", False)
 
     if not st.session_state.get("mka_show_admin_noti", False):
@@ -1667,17 +1776,15 @@ def _render_admin_notifications(records: list[dict]) -> None:
     )
 
     st.markdown(
-        f"""
-        <div class="mka-card" style="background:#0f172a;color:#f8fafc;border:1px solid rgba(148,163,184,0.4);margin:10px 0 14px 0;">
-            <div class="mka-card-head" style="color:#ffffff;margin-bottom:8px;">
-                <span>🔔 All Admin Notifications</span>
-                <small style="background:#1e293b;color:#93c5fd;">{len(records)} Total</small>
-            </div>
-            {"".join(summary_lines)}
-            <div style="font-size:12px;font-weight:700;color:#94a3b8;margin:12px 0 6px;">ALL COMPLAINT UPDATES</div>
-            <div style="max-height:280px;overflow-y:auto;">{all_items}</div>
-        </div>
-        """,
+        '<div class="mka-card mka-noti-panel">'
+        '<div class="mka-card-head" style="margin-bottom:8px;">'
+        "<span>🔔 All Admin Notifications</span>"
+        f"<small>{len(records)} Total</small>"
+        "</div>"
+        f'{"".join(summary_lines)}'
+        '<div style="font-size:12px;font-weight:700;color:#94a3b8;margin:12px 0 6px;">ALL COMPLAINT UPDATES</div>'
+        f'<div style="max-height:280px;overflow-y:auto;">{all_items}</div>'
+        "</div>",
         unsafe_allow_html=True,
     )
 
@@ -1705,11 +1812,11 @@ def _render_update_form(selected: dict) -> None:
     st.markdown(
         '<div class="mka-card">'
         f'<div class="mka-card-head"><span>{_esc(tid)} · {_esc(selected["_category"])}</span>{_pill(selected)}</div>'
-        f'<div style="font-size:13px;color:#334155"><b>Location:</b> {_esc(selected["_location"])} '
+        f'<div style="font-size:13px;color:#cbd5e1"><b>Location:</b> {_esc(selected["_location"])} '
         f"&nbsp;·&nbsp; <b>Coordinates:</b> {_esc(coords)} &nbsp;·&nbsp; <b>Reported:</b> {_esc(_date_label(selected, True))}</div>"
-        f'<div style="font-size:14px;margin-top:8px;color:#0f172a">{_esc(selected["_description"]) or "No description provided."}</div>'
+        f'<div style="font-size:14px;margin-top:8px;color:#f8fafc">{_esc(selected["_description"]) or "No description provided."}</div>'
         + (
-            f'<div style="font-size:13px;margin-top:6px;color:#475569"><b>Original (Tamil / Tanglish):</b> {_esc(selected["_description_original"])}</div>'
+            f'<div style="font-size:13px;margin-top:6px;color:#cbd5e1"><b>Original (Tamil / Tanglish):</b> {_esc(selected["_description_original"])}</div>'
             if selected.get("_description_original")
             else ""
         )
@@ -1799,7 +1906,7 @@ def render_admin() -> None:
         return
 
     _inject(_BASE_CSS)
-    top_l, top_r = st.columns([6, 1])
+    top_l, top_bell, top_r = st.columns([6, 0.8, 1])
     with top_l:
         st.markdown(_panel_title("🛡️", "Admin Dashboard"), unsafe_allow_html=True)
     with top_r:
@@ -1812,7 +1919,7 @@ def render_admin() -> None:
     if records is None:
         return
 
-    _render_admin_notifications(records)
+    _render_admin_notifications(records, top_bell)
 
     total = len(records)
     pending = sum(1 for r in records if r["_bucket"] == "Pending")
