@@ -1189,7 +1189,8 @@ def _tr_deep_translator(text: str) -> str:
 
 # ---- Offline fallback: rough English for the most common complaints ----
 _TOPICS = [
-    (("தண்ணி", "தண்ணீர்", "குடிநீர்", "thanni", "thanneer", "water"), "Drinking water"),
+    (("குடிநீர்", "kudineer", "drinking water"), "Drinking water"),
+    (("தண்ணி", "தண்ணீர்", "thanni", "thanneer", "water"), "Water"),
     (("மின்சாரம்", "கரண்ட்", "கரெண்ட்", "current", "power"), "Electricity"),
     (("ரோடு", "சாலை", "road", "குழி", "pallam", "பள்ளம்"), "Road"),
     (("குப்பை", "kuppai", "garbage"), "Garbage collection"),
@@ -1199,7 +1200,8 @@ _TOPICS = [
     (("மருத்துவ", "ஆஸ்பத்திரி", "hospital"), "Hospital / healthcare"),
 ]
 _PROBLEMS = [
-    (("வரல", "வரலை", "வரவில்லை", "varala", "varla", "varavillai", "illa", "இல்ல", "இல்லை"), "is not available / not coming"),
+    (("வரல", "வரலை", "வரவில்லை", "varala", "varla", "varavillai"), "is not coming"),
+    (("இல்ல", "இல்லை", "illa", "illai"), "is not available"),
     (("உடைஞ்சு", "உடைந்த", "odanju", "udanju"), "is broken"),
     (("தேங்கி", "நிரம்பி", "overflow"), "is overflowing / stagnating"),
     (("எரியல", "எரியவில்லை", "eriyala", "eriyavillai"), "is not working"),
@@ -1214,7 +1216,8 @@ def _rule_based_translation(text: str) -> str | None:
     problem = next((name for keys, name in _PROBLEMS if any(k in low for k in keys)), None)
     if not topic:
         return None
-    return f"{topic} {problem or 'problem'} in our area."
+    place = "in our village" if any(k in low for k in ("ஊர்", "ooru", "oorla", "oor ")) else "in our area"
+    return f"{topic} {problem or 'problem'} {place}."
 
 
 @st.cache_data(ttl=3600, show_spinner=False, max_entries=256)
@@ -1320,6 +1323,7 @@ def render_english_review(text: str, translate) -> str:
     err = st.session_state.get("mka_translate_error")
     if english and err:
         st.caption("Online translation was unavailable, so this is a rough automatic version. Please check and correct it.")
+        st.caption(f"Reason: {err}")
     if not english:
         st.warning(
             "Automatic translation did not work. Type the English here, or submit "
