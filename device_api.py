@@ -102,10 +102,9 @@ def tts_pcm(text, lang):
     Slightly slowed (easier for elderly listeners), loudness-normalised and
     limited so it is clear but does not distort on the small speaker.
 
-    v3.2: the target was -14 LUFS (music loudness) with a -1.5 dB ceiling. That is
-    far too hot for speech on a 3 W speaker and is what made it buzz ("kir kir").
-    Speech is now -20 LUFS with a -3 dB ceiling; raise the volume on the device with
-    PLAY_GAIN_PCT instead (its soft limiter protects the speaker).
+    v3.3: -16 LUFS with a -2 dB ceiling. (v3.2 used -20 LUFS and the voice became too
+    quiet; the original -14 LUFS / -0.4 dB was very hot.) Final volume is set on the
+    device with PLAY_GAIN_PCT, whose soft limiter protects the speaker.
     """
     from gtts import gTTS
 
@@ -113,7 +112,7 @@ def tts_pcm(text, lang):
     gTTS(text=text, lang=lang).write_to_fp(mp3)
     proc = subprocess.run(
         ["ffmpeg", "-v", "error", "-i", "pipe:0",
-         "-af", "atempo=0.92,loudnorm=I=-20:TP=-3:LRA=7,alimiter=limit=0.7",
+         "-af", "atempo=0.92,loudnorm=I=-16:TP=-2:LRA=7,alimiter=limit=0.8",
          "-f", "s16le", "-ar", "16000", "-ac", "1", "pipe:1"],
         input=mp3.getvalue(), capture_output=True, check=True, timeout=60,
     )
