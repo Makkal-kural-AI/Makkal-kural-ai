@@ -1,4 +1,4 @@
-"""Tamil/English speech processing using Whisper.
+"""Tamil/English speech processing using faster-whisper.
 
 process_complaint_audio(wav_bytes) pipeline
 -------------------------------------------
@@ -75,10 +75,18 @@ def _get_model():
     global _model
     with _LOAD_LOCK:
         if _model is None:
-            import whisper
+            from faster_whisper import WhisperModel
             started = time.monotonic()
-            _model = whisper.load_model(os.getenv("WHISPER_MODEL", "base"))
-            log.info("Whisper model %s loaded in %.2fs", os.getenv("WHISPER_MODEL", "base"), time.monotonic() - started)
+            model_name = os.getenv("WHISPER_MODEL", "base")
+            _model = WhisperModel(
+                model_name,
+                device="cpu",
+                compute_type=os.getenv("WHISPER_COMPUTE_TYPE", "int8"),
+                cpu_threads=int(os.getenv("WHISPER_CPU_THREADS", "0")),
+                num_workers=1,
+            )
+            log.info("faster-whisper model %s (compute=%s) loaded in %.2fs", model_name,
+                     os.getenv("WHISPER_COMPUTE_TYPE", "int8"), time.monotonic() - started)
         return _model
 
 
@@ -170,19 +178,19 @@ def _clean_transcript(result, lang):
 # Whisper calls
 # ----------------------------------------------------------------------------
 def _choose_language(model, path):
-    """Return (language, p_tamil, p_english) using Whisper's language probabilities."""
-    import whisper
+    """Return the selected language and Tamil/English probability mass."""
+    from faster_whisper import decode_audio
 
     started = time.monotonic()
-    audio = whisper.pad_or_trim(whisper.load_audio(path))
-    mel = whisper.log_mel_spectrogram(audio).to(model.device)
+    audio = decode_audio(path, sampling_rate=16000)
     with _MODEL_LOCK:
-        _, probs = model.detect_language(mel)
-    log.info("Whisper language detection took %.2fs", time.monotonic() - started)
-    p_ta = float(probs.get("ta", 0.0))
-    p_en = float(probs.get("en", 0.0))
-    top = sorted(probs.items(), key=lambda kv: kv[1], reverse=True)[:3]
-    log.info("language probs: ta=%.2f en=%.2f top3=%s", p_ta, p_en,
+        _, _, all_probs = model.detect_language(audio)
+    probabilities = dict(all_probs or [])
+    p_ta = float(probabilities.get("ta", 0.0))
+    p_en = float(probabilities.get("en", 0.0))
+    top = sorted(probabilities.items(), key=lambda kv: kv[1], reverse=True)[:3]
+    log.info("faster-whisper language detection took %.2fs; ta=%.2f en=%.2f top3=%s",
+             time.monotonic() - started, p_ta, p_en,
              [(k, round(float(v), 2)) for k, v in top])
     return ("ta" if p_ta >= p_en else "en"), p_ta, p_en
 
@@ -206,22 +214,35 @@ def _transcribe(model, path, language, task):
             "school, hospital, bus, agriculture, land patta."
         )
     with _MODEL_LOCK:
-        result = model.transcribe(
+        segments, info = model.transcribe(
             path,
             language=language,
             task=task,
-            fp16=False,
-            # A tuple (not a single 0) lets Whisper retry when the output
-            # looks like a repetition loop or has very low confidence.
-            temperature=(0.0, 0.2, 0.4),
+            beam_size=5,
+            temperature=0.0,
             condition_on_previous_text=False,
             no_speech_threshold=NO_SPEECH_MAX,
-            logprob_threshold=-1.0,
+            log_prob_threshold=-1.0,
             compression_ratio_threshold=MAX_COMPRESSION,
             **options,
         )
-    log.info("Whisper %s (%s) took %.2fs", task, language, time.monotonic() - started)
-    return result
+        # faster-whisper returns a lazy generator; consume it while holding the model lock.
+        segments = list(segments)
+    normalized = {
+        "text": " ".join(segment.text.strip() for segment in segments if segment.text.strip()),
+        "segments": [
+            {
+                "text": segment.text,
+                "avg_logprob": segment.avg_logprob,
+                "no_speech_prob": segment.no_speech_prob,
+                "compression_ratio": segment.compression_ratio,
+            }
+            for segment in segments
+        ],
+    }
+    log.info("faster-whisper %s (%s) took %.2fs", task, language or info.language,
+             time.monotonic() - started)
+    return normalized, info
 
 
 # ----------------------------------------------------------------------------
@@ -332,7 +353,8 @@ def process_complaint_audio(audio_bytes):
             log.info("rejected: not Tamil/English (ta+en=%.2f < %.2f)", p_ta + p_en, LANG_MIN_MASS)
             return None
 
-        original = _clean_transcript(_transcribe(model, path, language, "transcribe"), language)
+        transcription, _ = _transcribe(model, path, language, "transcribe")
+        original = _clean_transcript(transcription, language)
         if not original:
             return None
 
@@ -344,7 +366,8 @@ def process_complaint_audio(audio_bytes):
         english = ""
         whisper_failure = "unusable"
         try:
-            whisper_english = _clean_transcript(_transcribe(model, path, "ta", "translate"), "en") or ""
+            translated_audio, _ = _transcribe(model, path, "ta", "translate")
+            whisper_english = _clean_transcript(translated_audio, "en") or ""
             if _good_english(whisper_english, original):
                 english = whisper_english
                 translation_status = "whisper"
