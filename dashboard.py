@@ -1,7 +1,10 @@
 """
 Makkal Kural AI — UI Dashboard Modules
 Exports: render_submit(), render_tracking(), render_public(), render_admin(),
-         render_notifications_banner(), render_theme_toggle()
+         render_notifications_banner()
+
+(is_dark_mode() and render_theme_toggle() are still exported, but only as
+harmless stand-ins: there is no custom Dark / Light switch any more.)
 
 This module only defines functions. Importing it never renders anything and it
 never calls st.set_page_config() — app.py owns the page configuration.
@@ -625,73 +628,10 @@ div[role="radiogroup"] label *,
 [data-testid="stMarkdownContainer"] span {
     color: #f8fafc;
 }
-/* Light-mode readability fix: override the dark-mode text styles above. */
-/* Streamlit may place the active theme attribute on html or body. */
-:where(html, body)[data-theme="light"] .mka-page-header h1,
-:where(html, body)[data-theme="light"] .mka-panel-title,
-:where(html, body)[data-theme="light"] .mka-section,
-:where(html, body)[data-theme="light"] .mka-page-sub {
-    color: #172033 !important;
-    -webkit-text-fill-color: #172033 !important;
-    text-shadow: none !important;
-}
-:where(html, body)[data-theme="light"] .stVerticalBlockBorderWrapper,
-:where(html, body)[data-theme="light"] [data-testid="stVerticalBlockBorderWrapper"],
-:where(html, body)[data-theme="light"] .stVerticalBlockBorderWrapper > div,
-:where(html, body)[data-theme="light"] [data-testid="stVerticalBlockBorderWrapper"] > div {
-    background-color: rgba(255,255,255,0.97) !important;
-    border-color: rgba(71,85,105,0.28) !important;
-}
-:where(html, body)[data-theme="light"] .stVerticalBlockBorderWrapper :is(h1,h2,h3,h4,p,span,label,div,small,a),
-:where(html, body)[data-theme="light"] [data-testid="stVerticalBlockBorderWrapper"] :is(h1,h2,h3,h4,p,span,label,div,small,a),
-:where(html, body)[data-theme="light"] [data-testid="stExpander"] :is(h1,h2,h3,h4,p,span,label,div,small,a,summary),
-:where(html, body)[data-theme="light"] [data-testid="stWidgetLabel"],
-:where(html, body)[data-theme="light"] [data-testid="stWidgetLabel"] *,
-:where(html, body)[data-theme="light"] .stWidgetLabel,
-:where(html, body)[data-theme="light"] .stWidgetLabel *,
-:where(html, body)[data-theme="light"] div[role="radiogroup"] label,
-:where(html, body)[data-theme="light"] div[role="radiogroup"] label *,
-:where(html, body)[data-theme="light"] [data-testid="stRadio"] label,
-:where(html, body)[data-theme="light"] [data-testid="stRadio"] label *,
-:where(html, body)[data-theme="light"] [data-testid="stMarkdownContainer"] p,
-:where(html, body)[data-theme="light"] [data-testid="stMarkdownContainer"] li,
-:where(html, body)[data-theme="light"] [data-testid="stMarkdownContainer"] span {
-    color: #172033 !important;
-    -webkit-text-fill-color: #172033 !important;
-    text-shadow: none !important;
-}
-:where(html, body)[data-theme="light"] [data-testid="stCaptionContainer"] *,
-:where(html, body)[data-theme="light"] .stCaption * {
-    color: #475569 !important;
-    -webkit-text-fill-color: #475569 !important;
-    text-shadow: none !important;
-}
-:where(html, body)[data-theme="light"] [data-testid="stExpander"],
-:where(html, body)[data-theme="light"] [data-testid="stExpander"] details,
-:where(html, body)[data-theme="light"] [data-testid="stExpander"] summary,
-:where(html, body)[data-theme="light"] [data-testid="stExpander"] [data-testid="stExpanderDetails"] {
-    background-color: #f8fafc !important;
-    border-color: rgba(71,85,105,0.28) !important;
-}
-:where(html, body)[data-theme="light"] .mka-loc-banner,
-:where(html, body)[data-theme="light"] .mka-track-card {
-    background: #f8fafc !important;
-    color: #172033 !important;
-    -webkit-text-fill-color: #172033 !important;
-    border-color: #64748b !important;
-    box-shadow: 0 2px 8px rgba(15,23,42,0.10) !important;
-}
-:where(html, body)[data-theme="light"] .mka-loc-banner *,
-:where(html, body)[data-theme="light"] .mka-track-card * {
-    color: #172033 !important;
-    -webkit-text-fill-color: #172033 !important;
-    text-shadow: none !important;
-}
 
 /* Required-field label with red star */
 .mka-req-label{font-size:14px;font-weight:600;margin:0 0 4px 0;color:#ffffff;text-shadow:0 1px 5px rgba(0,0,0,0.85)}
 html body [data-testid="stMarkdownContainer"] span.mka-req{color:#ef4444 !important;-webkit-text-fill-color:#ef4444 !important;font-weight:900;text-shadow:none !important}
-:where(html, body)[data-theme="light"] .mka-req-label{color:#172033;text-shadow:none}
 
 /* Alert boxes: always a dark card with white text, in light and dark mode. */
 html body [data-testid="stAlert"],
@@ -711,7 +651,7 @@ html body [data-testid="stAlert"] :is(p, span, div, svg) {
 
 @media (max-width:900px){.mka-kpis{grid-template-columns:repeat(2,minmax(0,1fr))}.mka-kpi.donut{grid-column:1/-1}.mka-grid2{grid-template-columns:1fr}}
 /* ---- Dark glass theme: admin dashboard, tables, notifications, timeline ----
-   "html body" + !important so the light-mode text rules above cannot turn
+   "html body" + !important so other text rules cannot turn
    this text dark on a dark card. */
 html body .mka-sheet{background:rgba(9,25,47,.72) !important;border:1px solid rgba(197,228,255,.22);backdrop-filter:blur(8px);-webkit-backdrop-filter:blur(8px)}
 html body .mka-sheet .mka-kpi,html body .mka-card{background:rgba(255,255,255,.06) !important;border:1px solid rgba(255,255,255,.10);box-shadow:none}
@@ -810,156 +750,45 @@ _LOGIN_CSS = """
 
 
 # --------------------------------------------------------------------------
-# Dark / Light theme
+# Theme
 #
-# Dark is the original look (default). Light mode is a second stylesheet that
-# is injected AFTER the dark one by _inject(), so every page gets it
-# automatically. The choice lives in st.session_state["mka_theme_dark"].
+# There is no custom Dark / Light switch any more. Light / Dark / System is
+# chosen with Streamlit's own menu (three dots at the top right > Settings >
+# Theme). The photo background is injected here on every page and is identical
+# in every theme; only Streamlit's own widgets (input boxes, code box, ...)
+# change colour.
 # --------------------------------------------------------------------------
 
-_LIGHT_CSS = """
+_BACKGROUND_CSS = """
 <style>
-/* ================= LIGHT MODE ================= */
 html body .stApp,
-html body [data-testid="stAppViewContainer"],
-html body [data-testid="stMain"]{
-  background:linear-gradient(180deg,#f5f9ff 0%,#dfeaf7 100%) !important;
+html body [data-testid="stApp"]{
+  background:linear-gradient(rgba(4,18,37,.68),rgba(4,18,37,.82)),url('https://images.unsplash.com/photo-1500382017468-9049fed747ef?auto=format&fit=crop&w=1920&q=85') !important;
+  background-size:cover !important;
+  background-position:center !important;
   background-attachment:fixed !important;
 }
+html body [data-testid="stAppViewContainer"],
+html body [data-testid="stMain"],
+html body [data-testid="stMainBlockContainer"],
 html body [data-testid="stHeader"]{background:transparent !important}
-
-/* Default text everywhere: dark. Pills and buttons keep their own colours. */
-:where(html body .stApp) :is(h1,h2,h3,h4,h5,h6,p,li,label,span,div,b,strong,small,summary,a):not(.mka-pill):not(button *){
-  color:#0f172a !important;-webkit-text-fill-color:#0f172a !important;text-shadow:none !important;
-}
-
-/* Page headers and section titles */
-html body .stApp .mka-page-header h1{color:#0f172a !important;-webkit-text-fill-color:#0f172a !important;text-shadow:none !important}
-html body .stApp .mka-page-sub{color:#334155 !important;-webkit-text-fill-color:#334155 !important;text-shadow:none !important}
-html body .mka-panel-title{color:#0f172a !important;text-shadow:none !important;background:#ffffff !important;border:1px solid #cbd5e1 !important;border-radius:12px;box-shadow:0 2px 8px rgba(15,23,42,.08)}
-html body .mka-badge{background:#e2e8f0 !important;color:#0f172a !important;border:1px solid #cbd5e1 !important}
-html body .mka-section{color:#0f172a !important;-webkit-text-fill-color:#0f172a !important;text-shadow:none !important}
-html body .mka-legend,html body .mka-legend span{color:#1e293b !important;-webkit-text-fill-color:#1e293b !important}
-
-/* KPI cards, charts, cards */
-html body .mka-sheet{background:#ffffff !important;border:1px solid #cbd5e1;box-shadow:0 6px 20px rgba(15,23,42,.10);backdrop-filter:none;-webkit-backdrop-filter:none}
-html body .mka-sheet .mka-kpi,html body .mka-card{background:#ffffff !important;border:1px solid #cbd5e1;box-shadow:0 1px 4px rgba(15,23,42,.06)}
-html body .mka-sheet .mka-kpi.pending{background:#fee2e2 !important;border-color:#fca5a5}
-html body .mka-sheet .mka-kpi.progress{background:#fef3c7 !important;border-color:#fcd34d}
-html body .mka-sheet .mka-kpi.resolved{background:#dcfce7 !important;border-color:#86efac}
-html body .mka-card div,html body .mka-card b{color:#0f172a !important;-webkit-text-fill-color:#0f172a !important}
-html body .mka-card-head{color:#0f172a !important;-webkit-text-fill-color:#0f172a !important}
-html body .mka-sheet .mka-kpi span,html body .mka-sheet .mka-note{color:#475569 !important;-webkit-text-fill-color:#475569 !important}
-html body .mka-sheet .mka-kpi b,html body .mka-card .mka-card-head span{color:#0f172a !important;-webkit-text-fill-color:#0f172a !important}
-html body .mka-card .mka-card-head small{background:#e2e8f0 !important;color:#475569 !important;-webkit-text-fill-color:#475569 !important}
-html body .mka-sheet .mka-empty-chart{color:#64748b !important;-webkit-text-fill-color:#64748b !important}
-html body .mka-card svg text,html body .mka-kpi svg text{fill:#334155 !important}
-html body .mka-card svg line{stroke:rgba(15,23,42,.14) !important}
-html body .mka-card svg circle[fill="#0b1a30"]{fill:#ffffff !important}
-html body .mka-kpi svg circle[stroke^="rgba(255"]{stroke:rgba(15,23,42,.15) !important}
-
-/* Home page "Completed Work" card */
-html body .mka-hero-noti{background:#ffffff !important;border:2px solid #16a34a !important;box-shadow:0 6px 20px rgba(15,23,42,.12) !important;color:#0f172a !important}
-html body .mka-hero-noti div{color:#0f172a !important;-webkit-text-fill-color:#0f172a !important}
-html body .mka-hero-noti .mka-hero-noti-sub{color:#334155 !important;-webkit-text-fill-color:#334155 !important}
-
-/* Admin notifications panel */
-html body .mka-noti-panel{background:#ffffff !important}
-html body .mka-noti-panel div[style*="background"]{background:#f1f5f9 !important}
-html body .mka-noti-panel div[style*="fde68a"]{color:#b45309 !important;-webkit-text-fill-color:#b45309 !important}
-html body .mka-noti-panel span:not(.mka-pill){color:#475569 !important;-webkit-text-fill-color:#475569 !important}
-
-/* Tables */
-html body .mka-tablewrap{background:#ffffff !important;border:1px solid #cbd5e1;box-shadow:0 4px 14px rgba(15,23,42,.08);backdrop-filter:none;-webkit-backdrop-filter:none}
-html body .mka-table th{background:#e2e8f0 !important;color:#1e3a8a !important;-webkit-text-fill-color:#1e3a8a !important}
-html body .mka-table td{background:transparent !important;border-top:1px solid #e2e8f0 !important;color:#0f172a !important;-webkit-text-fill-color:#0f172a !important}
-html body .mka-table tr:hover td{background:#f1f5f9 !important}
-html body .mka-table td.muted,html body .mka-table small{color:#64748b !important;-webkit-text-fill-color:#64748b !important}
-html body .mka-table .mka-pill.pending{background:#fee2e2;color:#b91c1c !important;-webkit-text-fill-color:#b91c1c !important}
-html body .mka-table .mka-pill.submitted{background:#dbeafe;color:#1d4ed8 !important;-webkit-text-fill-color:#1d4ed8 !important}
-html body .mka-table .mka-pill.progress{background:#fef3c7;color:#b45309 !important;-webkit-text-fill-color:#b45309 !important}
-html body .mka-table .mka-pill.resolved{background:#dcfce7;color:#15803d !important;-webkit-text-fill-color:#15803d !important}
-
-/* Banners, tracking card, timeline, tracking ID box */
-html body .mka-loc-banner{background:#ffffff !important;border:1px solid #16a34a !important;border-left:5px solid #16a34a !important;color:#0f172a !important;-webkit-text-fill-color:#0f172a !important;box-shadow:0 2px 8px rgba(15,23,42,.10) !important}
-html body .mka-loc-banner.info{border-color:#2563eb !important;border-left-color:#2563eb !important}
-html body .mka-loc-banner .mka-loc-place{color:#15803d !important;-webkit-text-fill-color:#15803d !important}
-html body .mka-loc-banner .mka-loc-coords{color:#0f172a !important;-webkit-text-fill-color:#0f172a !important}
-html body .mka-track-card{background:#ffffff !important;border:1px solid #cbd5e1 !important;box-shadow:0 6px 18px rgba(15,23,42,.10) !important;color:#0f172a !important}
-html body .mka-track-card .mka-track-row{color:#0f172a !important;-webkit-text-fill-color:#0f172a !important}
-html body .mka-track-card .mka-track-row b,html body .mka-track-card .mka-track-notes b{color:#1d4ed8 !important;-webkit-text-fill-color:#1d4ed8 !important}
-html body .mka-track-card .mka-track-notes{background:#e0ecff !important;border-left:4px solid #2563eb !important;color:#0f172a !important;-webkit-text-fill-color:#0f172a !important}
-html body .mka-track-card > div:first-child > span:first-child{color:#0f172a !important;-webkit-text-fill-color:#0f172a !important}
-html body .mka-tl-step b{color:#0f172a !important;-webkit-text-fill-color:#0f172a !important}
-html body .mka-tl-step.todo b{color:#64748b !important;-webkit-text-fill-color:#64748b !important}
-html body .mka-tl-step small{color:#475569 !important;-webkit-text-fill-color:#475569 !important}
-html body .mka-tl-dot{background:#eef2f7;border-color:#cbd5e1}
-html body .mka-tl-step.done .mka-tl-dot{background:#dcfce7;border-color:#16a34a}
-html body .mka-tl-step.current .mka-tl-dot{background:#dbeafe;border-color:#2563eb;box-shadow:0 0 0 4px rgba(37,99,235,.15)}
-html body .mka-tl-line{background:#cbd5e1}
-html body .mka-tl-line.done{background:#16a34a}
-html body .mka-id-box{background:#ffffff;border:2px dashed #16a34a}
-html body .mka-id-box b{color:#15803d !important;-webkit-text-fill-color:#15803d !important}
-html body .mka-id-box small{color:#334155 !important;-webkit-text-fill-color:#334155 !important}
-
-/* Streamlit containers, expanders, labels, captions, alerts, inputs */
-html body .stVerticalBlockBorderWrapper,
-html body [data-testid="stVerticalBlockBorderWrapper"],
-html body .stVerticalBlockBorderWrapper > div,
-html body [data-testid="stVerticalBlockBorderWrapper"] > div{background-color:#ffffff !important;border-color:#cbd5e1 !important}
-html body [data-testid="stVerticalBlockBorderWrapper"] :is(h1,h2,h3,h4,p,span,label,div,small,a):not(button *),
-html body [data-testid="stExpander"] :is(h1,h2,h3,h4,p,span,label,div,small,a,summary):not(button *){
-  color:#0f172a !important;-webkit-text-fill-color:#0f172a !important;text-shadow:none !important}
-html body [data-testid="stExpander"],
-html body [data-testid="stExpander"] details,
-html body [data-testid="stExpander"] summary,
-html body [data-testid="stExpander"] [data-testid="stExpanderDetails"]{background-color:#f8fafc !important;border-color:#cbd5e1 !important}
-html body [data-testid="stCaptionContainer"] *,html body .stCaption *{color:#475569 !important;-webkit-text-fill-color:#475569 !important;text-shadow:none !important}
-html body [data-testid="stWidgetLabel"],html body [data-testid="stWidgetLabel"] *,
-html body div[role="radiogroup"] label,html body div[role="radiogroup"] label *,
-html body [data-testid="stRadio"] label,html body [data-testid="stRadio"] label *,
-html body [data-testid="stToggle"] label *,html body [data-testid="stCheckbox"] label *{color:#0f172a !important;-webkit-text-fill-color:#0f172a !important;text-shadow:none !important}
-html body .mka-req-label{color:#0f172a !important;text-shadow:none !important}
-html body [data-testid="stAlert"],html body [data-testid="stAlertContainer"]{background-color:#eff6ff !important;border:1px solid #93c5fd !important}
-html body [data-testid="stAlert"] [data-testid="stMarkdownContainer"] :is(p,span,li,strong,b,div),
-html body [data-testid="stAlert"] :is(p,span,div,svg){color:#0f172a !important;-webkit-text-fill-color:#0f172a !important}
-html body .stApp :is(input,textarea){background-color:#ffffff !important;color:#0f172a !important;-webkit-text-fill-color:#0f172a !important}
 </style>
 """
 
 
 def is_dark_mode() -> bool:
-    """True for dark mode (the default)."""
-    return bool(st.session_state.get("mka_theme_dark", True))
-
-
-def _theme_css() -> str:
-    return "" if is_dark_mode() else _LIGHT_CSS
-
-
-def _sync_theme() -> None:
-    st.session_state["mka_theme_dark"] = bool(st.session_state.get("mka_dark_toggle", True))
+    """Kept so older code keeps working. The look no longer depends on it."""
+    return True
 
 
 def render_theme_toggle() -> None:
-    """Dark / Light switch. Call once in app.py, near the top of every page run."""
-    st.session_state.setdefault("mka_theme_dark", True)
-    _, right = st.columns([5, 1.6])
-    with right:
-        st.toggle(
-            "🌙 Dark mode",
-            value=st.session_state["mka_theme_dark"],
-            key="mka_dark_toggle",
-            on_change=_sync_theme,
-            help="Turn off for light mode",
-        )
+    """No-op, kept so an older app.py that still calls it keeps working (nothing is shown)."""
+    st.session_state["mka_theme_dark"] = True
     _inject()
 
 
 def _inject(*css: str) -> None:
-    payload = "".join(css) + _theme_css()
-    if payload:
-        st.markdown(payload, unsafe_allow_html=True)
+    st.markdown(_BACKGROUND_CSS + "".join(css), unsafe_allow_html=True)
 
 
 # --------------------------------------------------------------------------
