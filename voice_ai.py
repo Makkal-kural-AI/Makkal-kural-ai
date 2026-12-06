@@ -9,10 +9,10 @@ process_complaint_audio(wav_bytes) pipeline
 3. Filter the result: drop segments Whisper itself flags as non-speech or
    low-confidence, repetition loops ("Bu da Bu da ..."), stock hallucinations
    and text written in the wrong script.
-4. Tamil: translate the Tamil TEXT to English (free, standard library only)
-   within a bounded time budget. If translation services exceed that budget,
-   keep the Tamil text with a "[Translation pending]" prefix rather than
-   delaying complaint registration.
+4. Tamil: ask Whisper to translate the original audio to English first. If that
+   result is unusable, try external text translation within a bounded time
+   budget. If no good translation is available, keep the Tamil text with a
+   "[Translation pending]" prefix rather than accepting transliteration.
 
 Returns None when the audio is not an acceptable complaint, otherwise
 {"original", "english", "language", "translated"}.
@@ -51,6 +51,11 @@ TRANSLATION_BUDGET_SECONDS = max(1.0, float(os.getenv("TRANSLATION_BUDGET_SECOND
 
 _MODEL_LOCK = threading.Lock()          # one Whisper job at a time
 _TAMIL_RE = re.compile(r"[\u0B80-\u0BFF]")
+_ROMANIZED_TAMIL_HINTS = {
+    "engal", "ungal", "thiruvil", "theruvil",
+    "tanir", "thanneer", "thanni", "varah", "varavillai", "varavilla",
+    "vellay", "illai", "illa", "neer", "kudineer",
+}
 
 # Phrases Whisper is known to invent on silence / noise.
 _STOCK_HALLUCINATIONS = {
@@ -106,6 +111,13 @@ def _is_repetitive(text):
 
 def _is_stock_hallucination(text):
     return " ".join(_words(text)) in _STOCK_HALLUCINATIONS
+
+
+def _looks_like_romanized_tamil(text):
+    """Catch common Tamil words returned in Latin script instead of translated English."""
+    words = _words(text)
+    hints = sum(word in _ROMANIZED_TAMIL_HINTS for word in words)
+    return hints >= 2 or (hints == 1 and len(words) <= 3)
 
 
 def _script_ok(text, lang):
@@ -242,29 +254,31 @@ def _translate_via_mymemory(text, deadline):
 
 
 def _good_english(result, source):
-    if not result or not result.strip() or _has_tamil(result):
+    if not result or not result.strip() or _has_tamil(result) or _looks_like_romanized_tamil(result):
         return False
     return " ".join(result.split()).casefold() != " ".join(source.split()).casefold()
 
 
 def _translate_text(tamil_text):
-    """Return (English text, budget_expired) within the external-call time budget."""
+    """Return (English text, budget_expired, transliteration_seen)."""
     text = tamil_text[:4500]
     started = time.monotonic()
     deadline = started + TRANSLATION_BUDGET_SECONDS
+    transliteration_seen = False
     for name, func in (("Google", _translate_via_google_endpoint), ("MyMemory", _translate_via_mymemory)):
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             elapsed = time.monotonic() - started
             log.warning("translation budget exceeded after %.2fs", elapsed)
-            return "", True
+            return "", True, transliteration_seen
         try:
             result = func(text, min(8.0, remaining)) if name == "Google" else func(text, deadline)
             if _good_english(result, text):
                 elapsed = time.monotonic() - started
                 log.info("translation succeeded via %s in %.2fs", name, elapsed)
-                return result.strip(), False
-            log.warning("%s translation was empty or still Tamil", name)
+                return result.strip(), False, transliteration_seen
+            transliteration_seen = transliteration_seen or _looks_like_romanized_tamil(result)
+            log.warning("%s translation was empty, still Tamil, or likely transliterated", name)
         except Exception as exc:  # noqa: BLE001 - try the next service
             log.warning("%s translation failed: %s", name, type(exc).__name__)
     elapsed = time.monotonic() - started
@@ -273,7 +287,7 @@ def _translate_text(tamil_text):
         log.warning("translation budget exceeded after %.2fs", elapsed)
     else:
         log.info("external translation attempts completed in %.2fs", elapsed)
-    return "", expired
+    return "", expired, transliteration_seen
 
 
 # ----------------------------------------------------------------------------
@@ -308,17 +322,25 @@ def process_complaint_audio(audio_bytes):
         if language == "en":
             return {"original": original, "english": original, "language": "en", "translated": True}
 
-        # Tamil: the Tamil transcript above is the record; English comes from translating it.
-        english, translation_timed_out = _translate_text(original)
-        if not english and not translation_timed_out:
-            log.warning("text translation failed, trying Whisper translate")
-            try:
-                english = _clean_transcript(_transcribe(model, path, "ta", "translate"), "en") or ""
-            except Exception as exc:  # noqa: BLE001
-                log.warning("Whisper translate failed: %s", type(exc).__name__)
-                english = ""
-        elif translation_timed_out:
-            log.warning("saving Tamil transcript as pending after translation budget expired")
+        # Tamil: preserve Whisper's transcript, but get English from the audio directly first.
+        english = ""
+        try:
+            whisper_english = _clean_transcript(_transcribe(model, path, "ta", "translate"), "en") or ""
+            if _good_english(whisper_english, original):
+                english = whisper_english
+                log.info("using Whisper audio translation")
+            else:
+                log.warning("Whisper audio translation was empty, transliterated, or invalid")
+        except Exception as exc:  # noqa: BLE001
+            log.warning("Whisper translate failed: %s", type(exc).__name__)
+
+        # External translators are a bounded fallback only when Whisper's direct translation failed.
+        if not english:
+            english, translation_timed_out, transliteration_seen = _translate_text(original)
+            if transliteration_seen:
+                log.warning("external translation returned likely Romanized Tamil")
+            if not english and translation_timed_out:
+                log.warning("saving Tamil transcript as pending after translation budget expired")
         if english:
             return {"original": original, "english": english, "language": "ta", "translated": True}
 
