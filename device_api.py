@@ -381,7 +381,11 @@ def upload_audio():
         log.exception("speech processing failed (%s): %s", type(exc).__name__, exc)
         # Give device-only debugging a useful category without exposing model
         # paths, request data, or raw exception details in the HTTP response.
-        return fail(500, f"Speech engine error ({type(exc).__name__})", "failed")
+        if isinstance(exc, ModuleNotFoundError):
+            reason = f"missing module {exc.name or 'unknown'}"
+        else:
+            reason = type(exc).__name__
+        return fail(500, f"Speech engine error ({reason})", "failed")
     if not result:
         # voice_ai.py logs the exact reason (language, no-speech, repetition, script).
         return fail(422, "Could not understand", "notclear")
