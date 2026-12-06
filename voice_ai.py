@@ -189,6 +189,22 @@ def _choose_language(model, path):
 
 def _transcribe(model, path, language, task):
     started = time.monotonic()
+    options = {}
+    if language == "ta" and task == "transcribe":
+        # Compact village-service vocabulary helps preserve common civic terms and acronyms.
+        options["initial_prompt"] = (
+            "ஊராட்சி, பஞ்சாயத்து, எம்.எல்.ஏ. (MLA), எம்.பி. (MP), தொகுதி, வார்டு, "
+            "மாவட்ட ஆட்சியர், குடிநீர், குழாய், ஆழ்துளைக் கிணறு, மின்சாரம், மின்தடை, "
+            "தெருவிளக்கு, சாலை, பள்ளம், வடிகால், சாக்கடை, குப்பை, ரேஷன் கடை, "
+            "ஓய்வூதியம், பள்ளி, அங்கன்வாடி, அரசு மருத்துவமனை, பேருந்து, விவசாயம், பட்டா."
+        )
+    elif language == "ta" and task == "translate":
+        options["initial_prompt"] = (
+            "Tamil village public-service complaint. Translate the meaning into natural English; "
+            "preserve names and acronyms. Terms: MLA, MP, panchayat, constituency, ward, "
+            "water supply, power cut, street light, road, drainage, ration shop, pension, "
+            "school, hospital, bus, agriculture, land patta."
+        )
     with _MODEL_LOCK:
         result = model.transcribe(
             path,
@@ -202,6 +218,7 @@ def _transcribe(model, path, language, task):
             no_speech_threshold=NO_SPEECH_MAX,
             logprob_threshold=-1.0,
             compression_ratio_threshold=MAX_COMPRESSION,
+            **options,
         )
     log.info("Whisper %s (%s) took %.2fs", task, language, time.monotonic() - started)
     return result
