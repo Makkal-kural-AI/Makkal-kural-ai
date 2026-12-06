@@ -231,9 +231,16 @@ def find_existing(request_id):
     if not request_id:
         return None
     try:
-        res = (get_client().table(TABLE_NAME)
-               .select("tracking_id,category,original_language")
-               .eq("source_id", request_id).limit(1).execute())
+        table = get_client().table(TABLE_NAME)
+        try:
+            res = (table.select("tracking_id,category,original_language,description,translation_status")
+                   .eq("source_id", request_id).limit(1).execute())
+        except Exception as exc:
+            if "translation_status" not in str(exc).lower():
+                raise
+            log.warning("translation_status column missing; apply the supplied SQL migration")
+            res = (table.select("tracking_id,category,original_language,description")
+                   .eq("source_id", request_id).limit(1).execute())
         rows = getattr(res, "data", None) or []
         return rows[0] if rows else None
     except Exception as exc:  # noqa: BLE001
@@ -241,7 +248,7 @@ def find_existing(request_id):
         return None
 
 
-def save_complaint(category, english, original, language, location, request_id):
+def save_complaint(category, english, original, language, location, request_id, translation_status):
     """Insert with a fresh tracking id (retry on the rare collision)."""
     for _ in range(3):
         tracking_id = f"MKAI-{secrets.randbelow(900000) + 100000}"
@@ -252,6 +259,7 @@ def save_complaint(category, english, original, language, location, request_id):
             "complaint_text": english,
             "description_original": original,
             "original_language": language,
+            "translation_status": translation_status,
             "location": location or "Not provided",
             "status": "Submitted",
             "created_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
@@ -263,10 +271,11 @@ def save_complaint(category, english, original, language, location, request_id):
                 get_client().table(TABLE_NAME).insert(row).execute()
             except Exception as exc:  # noqa: BLE001 - database may lack the newer columns
                 msg = str(exc).lower()
-                if any(c in msg for c in ("description_original", "original_language", "source_id")):
+                missing_optional = [c for c in ("description_original", "original_language", "source_id", "translation_status") if c in msg]
+                if missing_optional:
                     log.warning("retrying insert without optional columns: %s", exc)
-                    for c in ("description_original", "original_language", "source_id"):
-                        row.pop(c, None)
+                    for column in missing_optional:
+                        row.pop(column, None)
                     get_client().table(TABLE_NAME).insert(row).execute()
                 else:
                     raise
@@ -278,7 +287,15 @@ def save_complaint(category, english, original, language, location, request_id):
     return None
 
 
-def success_reply(tracking_id, category, lang):
+def saved_translation_status(row):
+    status = str(row.get("translation_status") or "").strip()
+    if status:
+        return status[:48]
+    description = str(row.get("description") or "")
+    return "pending_legacy" if description.startswith("[Translation pending]") else "unknown_legacy"
+
+
+def success_reply(tracking_id, category, lang, translation_status="unknown"):
     try:
         pcm = tts_pcm(confirmation_text(tracking_id, lang), lang)
     except Exception as exc:  # noqa: BLE001 - complaint is saved, audio is a bonus
@@ -287,7 +304,8 @@ def success_reply(tracking_id, category, lang):
     return Response(
         pcm,
         mimetype="audio/L16",
-        headers={"X-Tracking-Id": tracking_id, "X-Category": category, "X-Lang": lang},
+        headers={"X-Tracking-Id": tracking_id, "X-Category": category, "X-Lang": lang,
+                 "X-Translation-Status": translation_status},
     )
 
 
@@ -328,7 +346,7 @@ def result():
     if not existing:
         return fail(404, "Not ready")
     return success_reply(existing["tracking_id"], existing.get("category") or "Other",
-                         reply_lang(existing.get("original_language") or "ta"))
+                         reply_lang(existing.get("original_language") or "ta"), saved_translation_status(existing))
 
 
 @app.post("/upload_audio")
@@ -343,7 +361,7 @@ def upload_audio():
     if existing:
         log.info("duplicate request %s -> %s", request_id, existing["tracking_id"])
         return success_reply(existing["tracking_id"], existing.get("category") or "Other",
-                             reply_lang(existing.get("original_language") or "ta"))
+                             reply_lang(existing.get("original_language") or "ta"), saved_translation_status(existing))
 
     try:
         pcm = extract_pcm(request.get_data(cache=False))
@@ -375,12 +393,14 @@ def upload_audio():
         category = classify_complaint(result["original"])
     location = request.headers.get("X-Location", "")
     tracking_id = save_complaint(category, result["english"], result["original"],
-                                 result["language"], location, request_id)
+                                 result["language"], location, request_id,
+                                 result.get("translation_status", "unknown"))
     if not tracking_id:
         return fail(500, "Database error", "failed", lang)
-    log.info("saved %s [%s] lang=%s translated=%s %r", tracking_id, category,
-             result["language"], translated, result["english"])
-    return success_reply(tracking_id, category, lang)
+    translation_status = result.get("translation_status", "unknown")
+    log.info("saved %s [%s] lang=%s translated=%s translation_status=%s %r", tracking_id, category,
+             result["language"], translated, translation_status, result["english"])
+    return success_reply(tracking_id, category, lang, translation_status)
 
 
 def _warm_up():
