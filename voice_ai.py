@@ -9,10 +9,10 @@ process_complaint_audio(wav_bytes) pipeline
 3. Filter the result: drop segments Whisper itself flags as non-speech or
    low-confidence, repetition loops ("Bu da Bu da ..."), stock hallucinations
    and text written in the wrong script.
-4. Tamil: translate the Tamil TEXT to English (free, standard library only).
-   If that fails, fall back to Whisper's own translate task. If that also
-   fails, the Tamil text is kept with a "[Translation pending]" prefix, the
-   same convention the Streamlit submit form already uses.
+4. Tamil: translate the Tamil TEXT to English (free, standard library only)
+   within a bounded time budget. If translation services exceed that budget,
+   keep the Tamil text with a "[Translation pending]" prefix rather than
+   delaying complaint registration.
 
 Returns None when the audio is not an acceptable complaint, otherwise
 {"original", "english", "language", "translated"}.
@@ -24,6 +24,7 @@ log lines this module prints):
     NO_SPEECH_MAX    0.6   segment dropped above this no-speech probability (with low logprob)
     MIN_AVG_LOGPROB  -1.5  segment dropped below this average log-probability
     MAX_COMPRESSION  2.4   segment dropped above this compression ratio (repetition)
+    TRANSLATION_BUDGET_SECONDS 15  total time allowed for external translation
 """
 
 import io
@@ -33,6 +34,7 @@ import os
 import re
 import tempfile
 import threading
+import time
 from collections import Counter
 from urllib.parse import quote
 from urllib.request import Request, urlopen
@@ -45,6 +47,7 @@ LANG_MIN_MASS = float(os.getenv("LANG_MIN_MASS", "0.25"))
 NO_SPEECH_MAX = float(os.getenv("NO_SPEECH_MAX", "0.6"))
 MIN_AVG_LOGPROB = float(os.getenv("MIN_AVG_LOGPROB", "-1.5"))
 MAX_COMPRESSION = float(os.getenv("MAX_COMPRESSION", "2.4"))
+TRANSLATION_BUDGET_SECONDS = max(1.0, float(os.getenv("TRANSLATION_BUDGET_SECONDS", "15")))
 
 _MODEL_LOCK = threading.Lock()          # one Whisper job at a time
 _TAMIL_RE = re.compile(r"[\u0B80-\u0BFF]")
@@ -68,7 +71,9 @@ def _get_model():
     with _LOAD_LOCK:
         if _model is None:
             import whisper
+            started = time.monotonic()
             _model = whisper.load_model(os.getenv("WHISPER_MODEL", "base"))
+            log.info("Whisper model %s loaded in %.2fs", os.getenv("WHISPER_MODEL", "base"), time.monotonic() - started)
         return _model
 
 
@@ -156,10 +161,12 @@ def _choose_language(model, path):
     """Return (language, p_tamil, p_english) using Whisper's language probabilities."""
     import whisper
 
+    started = time.monotonic()
     audio = whisper.pad_or_trim(whisper.load_audio(path))
     mel = whisper.log_mel_spectrogram(audio).to(model.device)
     with _MODEL_LOCK:
         _, probs = model.detect_language(mel)
+    log.info("Whisper language detection took %.2fs", time.monotonic() - started)
     p_ta = float(probs.get("ta", 0.0))
     p_en = float(probs.get("en", 0.0))
     top = sorted(probs.items(), key=lambda kv: kv[1], reverse=True)[:3]
@@ -169,8 +176,9 @@ def _choose_language(model, path):
 
 
 def _transcribe(model, path, language, task):
+    started = time.monotonic()
     with _MODEL_LOCK:
-        return model.transcribe(
+        result = model.transcribe(
             path,
             language=language,
             task=task,
@@ -183,17 +191,19 @@ def _transcribe(model, path, language, task):
             logprob_threshold=-1.0,
             compression_ratio_threshold=MAX_COMPRESSION,
         )
+    log.info("Whisper %s (%s) took %.2fs", task, language, time.monotonic() - started)
+    return result
 
 
 # ----------------------------------------------------------------------------
 # Tamil text -> English (free, standard library only; same routes the
 # Streamlit submit form already uses)
 # ----------------------------------------------------------------------------
-def _translate_via_google_endpoint(text):
+def _translate_via_google_endpoint(text, timeout=8):
     url = ("https://translate.googleapis.com/translate_a/single"
            "?client=gtx&sl=ta&tl=en&dt=t&q=" + quote(text))
     req = Request(url, headers={"User-Agent": "Mozilla/5.0"})
-    with urlopen(req, timeout=8) as resp:
+    with urlopen(req, timeout=timeout) as resp:
         data = json.loads(resp.read().decode("utf-8"))
     return "".join(part[0] for part in (data[0] or []) if part and part[0]).strip()
 
@@ -213,13 +223,16 @@ def _chunk_text(text, limit=450):
     return chunks
 
 
-def _translate_via_mymemory(text):
+def _translate_via_mymemory(text, deadline):
     parts = []
     for chunk in _chunk_text(text)[:12]:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError("translation time budget exceeded")
         url = ("https://api.mymemory.translated.net/get?q=" + quote(chunk)
                + "&langpair=" + quote("ta|en"))
         req = Request(url, headers={"User-Agent": "MakkalKuralAI/1.0"})
-        with urlopen(req, timeout=8) as resp:
+        with urlopen(req, timeout=min(8.0, remaining)) as resp:
             data = json.loads(resp.read().decode("utf-8"))
         out = str((data.get("responseData") or {}).get("translatedText") or "").strip()
         if str(data.get("responseStatus")) != "200" or not out or out.upper().startswith("MYMEMORY WARNING"):
@@ -235,17 +248,32 @@ def _good_english(result, source):
 
 
 def _translate_text(tamil_text):
-    """English for a Tamil transcript, or '' if both free services fail."""
+    """Return (English text, budget_expired) within the external-call time budget."""
     text = tamil_text[:4500]
+    started = time.monotonic()
+    deadline = started + TRANSLATION_BUDGET_SECONDS
     for name, func in (("Google", _translate_via_google_endpoint), ("MyMemory", _translate_via_mymemory)):
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            elapsed = time.monotonic() - started
+            log.warning("translation budget exceeded after %.2fs", elapsed)
+            return "", True
         try:
-            result = func(text)
+            result = func(text, min(8.0, remaining)) if name == "Google" else func(text, deadline)
             if _good_english(result, text):
-                return result.strip()
+                elapsed = time.monotonic() - started
+                log.info("translation succeeded via %s in %.2fs", name, elapsed)
+                return result.strip(), False
             log.warning("%s translation was empty or still Tamil", name)
         except Exception as exc:  # noqa: BLE001 - try the next service
             log.warning("%s translation failed: %s", name, type(exc).__name__)
-    return ""
+    elapsed = time.monotonic() - started
+    expired = elapsed >= TRANSLATION_BUDGET_SECONDS
+    if expired:
+        log.warning("translation budget exceeded after %.2fs", elapsed)
+    else:
+        log.info("external translation attempts completed in %.2fs", elapsed)
+    return "", expired
 
 
 # ----------------------------------------------------------------------------
@@ -281,14 +309,16 @@ def process_complaint_audio(audio_bytes):
             return {"original": original, "english": original, "language": "en", "translated": True}
 
         # Tamil: the Tamil transcript above is the record; English comes from translating it.
-        english = _translate_text(original)
-        if not english:
+        english, translation_timed_out = _translate_text(original)
+        if not english and not translation_timed_out:
             log.warning("text translation failed, trying Whisper translate")
             try:
                 english = _clean_transcript(_transcribe(model, path, "ta", "translate"), "en") or ""
             except Exception as exc:  # noqa: BLE001
                 log.warning("Whisper translate failed: %s", type(exc).__name__)
                 english = ""
+        elif translation_timed_out:
+            log.warning("saving Tamil transcript as pending after translation budget expired")
         if english:
             return {"original": original, "english": english, "language": "ta", "translated": True}
 
