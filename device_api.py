@@ -379,7 +379,9 @@ def upload_audio():
         result = process_complaint_audio(wav)
     except Exception as exc:  # noqa: BLE001
         log.exception("speech processing failed (%s): %s", type(exc).__name__, exc)
-        return fail(500, "Speech engine error", "failed")
+        # Give device-only debugging a useful category without exposing model
+        # paths, request data, or raw exception details in the HTTP response.
+        return fail(500, f"Speech engine error ({type(exc).__name__})", "failed")
     if not result:
         # voice_ai.py logs the exact reason (language, no-speech, repetition, script).
         return fail(422, "Could not understand", "notclear")
