@@ -378,7 +378,7 @@ def upload_audio():
     try:
         result = process_complaint_audio(wav)
     except Exception as exc:  # noqa: BLE001
-        log.error("whisper failed: %s", exc)
+        log.exception("speech processing failed (%s): %s", type(exc).__name__, exc)
         return fail(500, "Speech engine error", "failed")
     if not result:
         # voice_ai.py logs the exact reason (language, no-speech, repetition, script).
