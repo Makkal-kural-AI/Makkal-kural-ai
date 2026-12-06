@@ -1,18 +1,20 @@
 """
 Makkal Kural AI — Main Entry Point
-Calls render_submit(), render_tracking(), render_public(), render_admin(),
-render_notifications_banner() and render_theme_toggle() from dashboard.py.
+Calls render_submit(), render_tracking(), render_public(), render_admin()
+and render_notifications_banner() from dashboard.py.
+
+Theme: there is no custom Dark / Light switch. Light / Dark / System is chosen
+with Streamlit's own menu (the three dots at the top right > Settings > Theme).
+The photo background is the same in every theme.
 """
 
 import streamlit as st
 
 from dashboard import (
-    is_dark_mode,
     render_admin,
     render_notifications_banner,
     render_public,
     render_submit,
-    render_theme_toggle,
     render_tracking,
 )
 
@@ -32,19 +34,23 @@ def go(page: str) -> None:
     st.rerun()
 
 
-# Custom UI CSS (dark theme is the base; light-mode overrides are added below)
+# Custom UI CSS. The photo background uses !important so Streamlit's Light / Dark theme
+# can never replace it.
 st.markdown(
     """
     <style>
-    .stApp {
+    .stApp,
+    [data-testid="stApp"] {
         background: linear-gradient(rgba(4,18,37,.68), rgba(4,18,37,.82)),
-                    url('https://images.unsplash.com/photo-1500382017468-9049fed747ef?auto=format&fit=crop&w=1920&q=85');
-        background-size: cover;
-        background-position: center;
-        background-attachment: fixed;
+                    url('https://images.unsplash.com/photo-1500382017468-9049fed747ef?auto=format&fit=crop&w=1920&q=85') !important;
+        background-size: cover !important;
+        background-position: center !important;
+        background-attachment: fixed !important;
     }
-    [data-testid='stHeader'] { background: transparent; }
-    [data-testid='stMainBlockContainer'] { max-width: 1250px; padding-top: 1.4rem; }
+    [data-testid="stAppViewContainer"],
+    [data-testid="stMain"] { background: transparent !important; }
+    [data-testid='stHeader'] { background: transparent !important; }
+    [data-testid='stMainBlockContainer'] { max-width: 1250px; padding-top: 1.4rem; background: transparent !important; }
     .brand { font-size: clamp(25px, 3vw, 40px); font-weight: 900; color: white; text-shadow: 0 2px 8px #000; margin-bottom: 10px; }
     .mka-hero { text-align: center; padding: 24px 0 14px; color: white; }
     .mka-hero h1 { font-size: clamp(36px, 6vw, 68px); font-weight: 900; margin-bottom: 6px; }
@@ -94,31 +100,6 @@ st.markdown(
     """,
     unsafe_allow_html=True,
 )
-
-# Dark / Light switch (also injects the light-mode stylesheet from dashboard.py)
-render_theme_toggle()
-
-# Light-mode styles for the parts of the page that live in this file.
-if not is_dark_mode():
-    st.markdown(
-        """
-        <style>
-        html body .stApp .brand { color: #0f172a !important; -webkit-text-fill-color: #0f172a !important; text-shadow: none !important; }
-        html body .stApp .mka-hero,
-        html body .stApp .mka-hero h1,
-        html body .stApp .mka-hero h2,
-        html body .stApp .mka-hero p { color: #0f172a !important; -webkit-text-fill-color: #0f172a !important; text-shadow: none !important; }
-        html body .stApp .mka-footer { color: #334155 !important; -webkit-text-fill-color: #334155 !important; }
-        html body .stApp hr { border-color: #94a3b8 !important; }
-        /* Buttons stay dark blue with white text so they are clear on the light page */
-        html body .stApp .stButton > button,
-        html body .stApp .stButton > button * { color: #ffffff !important; -webkit-text-fill-color: #ffffff !important; }
-        html body .stApp .stButton > button { background: #073e70 !important; border: 1px solid #0b5aa6 !important; }
-        html body .stApp .stButton > button:hover { background: #0877ce !important; }
-        </style>
-        """,
-        unsafe_allow_html=True,
-    )
 
 # Brand Header
 st.markdown('<div class="brand">📢 Makkal Kural AI</div>', unsafe_allow_html=True)
