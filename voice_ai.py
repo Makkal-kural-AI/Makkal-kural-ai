@@ -348,12 +348,32 @@ def process_complaint_audio(audio_bytes):
 
         model = _get_model()
 
-        language, p_ta, p_en = _choose_language(model, path)
-        if p_ta + p_en < LANG_MIN_MASS:
-            log.info("rejected: not Tamil/English (ta+en=%.2f < %.2f)", p_ta + p_en, LANG_MIN_MASS)
-            return None
+        try:
+            language, p_ta, p_en = _choose_language(model, path)
+        except Exception:
+            # Some faster-whisper/CTranslate2 builds can fail in the separate
+            # detect_language call. Use the documented transcribe auto-detect
+            # path as a fallback so that detector-specific failures do not
+            # reject otherwise valid Tamil or English recordings.
+            log.exception("separate language detection failed; falling back to transcribe auto-detection")
+            language = None
 
-        transcription, _ = _transcribe(model, path, language, "transcribe")
+        if language is None:
+            transcription, info = _transcribe(model, path, None, "transcribe")
+            language = info.language
+            probability = float(info.language_probability or 0.0)
+            if language not in ("ta", "en"):
+                log.info("rejected: auto-detected unsupported language=%s probability=%.2f", language, probability)
+                return None
+            if probability < LANG_MIN_MASS:
+                log.info("rejected: low auto-detected language confidence=%.2f < %.2f", probability, LANG_MIN_MASS)
+                return None
+        else:
+            if p_ta + p_en < LANG_MIN_MASS:
+                log.info("rejected: not Tamil/English (ta+en=%.2f < %.2f)", p_ta + p_en, LANG_MIN_MASS)
+                return None
+            transcription, _ = _transcribe(model, path, language, "transcribe")
+
         original = _clean_transcript(transcription, language)
         if not original:
             return None
