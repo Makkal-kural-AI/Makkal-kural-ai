@@ -260,7 +260,7 @@ def _good_english(result, source):
 
 
 def _translate_text(tamil_text):
-    """Return (English text, budget_expired, transliteration_seen)."""
+    """Return translated text, timeout flag, transliteration flag, and provider."""
     text = tamil_text[:4500]
     started = time.monotonic()
     deadline = started + TRANSLATION_BUDGET_SECONDS
@@ -270,13 +270,13 @@ def _translate_text(tamil_text):
         if remaining <= 0:
             elapsed = time.monotonic() - started
             log.warning("translation budget exceeded after %.2fs", elapsed)
-            return "", True, transliteration_seen
+            return "", True, transliteration_seen, ""
         try:
             result = func(text, min(8.0, remaining)) if name == "Google" else func(text, deadline)
             if _good_english(result, text):
                 elapsed = time.monotonic() - started
                 log.info("translation succeeded via %s in %.2fs", name, elapsed)
-                return result.strip(), False, transliteration_seen
+                return result.strip(), False, transliteration_seen, f"external_{name.lower()}"
             transliteration_seen = transliteration_seen or _looks_like_romanized_tamil(result)
             log.warning("%s translation was empty, still Tamil, or likely transliterated", name)
         except Exception as exc:  # noqa: BLE001 - try the next service
@@ -287,7 +287,7 @@ def _translate_text(tamil_text):
         log.warning("translation budget exceeded after %.2fs", elapsed)
     else:
         log.info("external translation attempts completed in %.2fs", elapsed)
-    return "", expired, transliteration_seen
+    return "", expired, transliteration_seen, ""
 
 
 # ----------------------------------------------------------------------------
@@ -320,33 +320,44 @@ def process_complaint_audio(audio_bytes):
             return None
 
         if language == "en":
-            return {"original": original, "english": original, "language": "en", "translated": True}
+            return {"original": original, "english": original, "language": "en", "translated": True,
+                    "translation_status": "english_input"}
 
         # Tamil: preserve Whisper's transcript, but get English from the audio directly first.
         english = ""
+        whisper_failure = "unusable"
         try:
             whisper_english = _clean_transcript(_transcribe(model, path, "ta", "translate"), "en") or ""
             if _good_english(whisper_english, original):
                 english = whisper_english
+                translation_status = "whisper"
                 log.info("using Whisper audio translation")
             else:
+                whisper_failure = "transliteration" if _looks_like_romanized_tamil(whisper_english) else "unusable"
                 log.warning("Whisper audio translation was empty, transliterated, or invalid")
         except Exception as exc:  # noqa: BLE001
+            whisper_failure = "error"
             log.warning("Whisper translate failed: %s", type(exc).__name__)
 
         # External translators are a bounded fallback only when Whisper's direct translation failed.
         if not english:
-            english, translation_timed_out, transliteration_seen = _translate_text(original)
+            english, translation_timed_out, transliteration_seen, translation_status = _translate_text(original)
             if transliteration_seen:
                 log.warning("external translation returned likely Romanized Tamil")
             if not english and translation_timed_out:
+                translation_status = "pending_external_timeout"
                 log.warning("saving Tamil transcript as pending after translation budget expired")
+            elif not english and (transliteration_seen or whisper_failure == "transliteration"):
+                translation_status = "pending_transliteration"
+            elif not english:
+                translation_status = "pending_whisper_error" if whisper_failure == "error" else "pending_untranslated"
         if english:
-            return {"original": original, "english": english, "language": "ta", "translated": True}
+            return {"original": original, "english": english, "language": "ta", "translated": True,
+                    "translation_status": translation_status}
 
         log.warning("no English translation available; storing Tamil as pending")
         return {"original": original, "english": PENDING_PREFIX + original,
-                "language": "ta", "translated": False}
+                "language": "ta", "translated": False, "translation_status": translation_status}
 
     finally:
         if path and os.path.exists(path):
