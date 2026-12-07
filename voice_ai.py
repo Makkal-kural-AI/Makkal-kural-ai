@@ -52,9 +52,14 @@ TRANSLATION_BUDGET_SECONDS = max(1.0, float(os.getenv("TRANSLATION_BUDGET_SECOND
 _MODEL_LOCK = threading.Lock()          # one Whisper job at a time
 _TAMIL_RE = re.compile(r"[\u0B80-\u0BFF]")
 _ROMANIZED_TAMIL_HINTS = {
-    "engal", "ungal", "thiruvil", "theruvil",
-    "tanir", "thanneer", "thanni", "varah", "varavillai", "varavilla",
-    "vellay", "illai", "illa", "neer", "kudineer",
+    "engal", "ungal", "veetil", "veetla", "veedu", "thiruvil", "theruvil",
+    "tanir", "thanneer", "thaneer", "thanni", "varah", "varavilai",
+    "varavillai", "varavilla", "varala", "vellay", "illai", "illa",
+    "neer", "kudineer", "nandri",
+}
+_STRONG_ROMANIZED_TAMIL_HINTS = {
+    "engal", "ungal", "veetil", "veetla", "thanneer", "thaneer", "thanni",
+    "varavilai", "varavillai", "varavilla", "varala", "illai", "illa", "nandri",
 }
 
 # Phrases Whisper is known to invent on silence / noise.
@@ -125,7 +130,7 @@ def _looks_like_romanized_tamil(text):
     """Catch common Tamil words returned in Latin script instead of translated English."""
     words = _words(text)
     hints = sum(word in _ROMANIZED_TAMIL_HINTS for word in words)
-    return hints >= 2 or (hints == 1 and len(words) <= 3)
+    return bool(_STRONG_ROMANIZED_TAMIL_HINTS.intersection(words)) or hints >= 2
 
 
 def _script_ok(text, lang):
@@ -377,6 +382,18 @@ def process_complaint_audio(audio_bytes):
         original = _clean_transcript(transcription, language)
         if not original:
             return None
+
+        # Tamil spoken in Latin-script Tanglish can be detected as English and
+        # then saved as a phonetic English hallucination. Strong Tamil-word
+        # clues trigger a Tamil-script transcription retry and the normal
+        # audio-to-English translation path instead.
+        if language == "en" and _looks_like_romanized_tamil(original):
+            log.info("English transcript looks like Tanglish; retrying Tamil transcription")
+            tamil_transcription, _ = _transcribe(model, path, "ta", "transcribe")
+            tamil_original = _clean_transcript(tamil_transcription, "ta")
+            if tamil_original:
+                original = tamil_original
+            language = "ta"
 
         if language == "en":
             return {"original": original, "english": original, "language": "en", "translated": True,
