@@ -19,7 +19,7 @@ Returns None when the audio is not an acceptable complaint, otherwise
 
 Optional environment variables (defaults are starting values, tune from the
 log lines this module prints):
-    WHISPER_MODEL    tiny / base (default) / small
+    WHISPER_MODEL    tiny / base / small (default)
     LANG_MIN_MASS    0.25  minimum Tamil+English share of Whisper's language probabilities
     NO_SPEECH_MAX    0.6   segment dropped above this no-speech probability (with low logprob)
     MIN_AVG_LOGPROB  -1.5  segment dropped below this average log-probability
@@ -53,13 +53,14 @@ _MODEL_LOCK = threading.Lock()          # one Whisper job at a time
 _TAMIL_RE = re.compile(r"[\u0B80-\u0BFF]")
 _ROMANIZED_TAMIL_HINTS = {
     "engal", "ungal", "veetil", "veetla", "veedu", "thiruvil", "theruvil",
-    "tanir", "thanneer", "thaneer", "thanni", "varah", "varavilai",
-    "varavillai", "varavilla", "varala", "vellay", "illai", "illa",
-    "neer", "kudineer", "nandri",
+    "tanir", "tannir", "thanneer", "thaneer", "thanni", "varah", "vara",
+    "varavilai", "varavillai", "varavilla", "varala", "villain", "vellay",
+    "illai", "illa", "neer", "kudineer", "nandri", "bandri", "vatil", "kingle",
 }
 _STRONG_ROMANIZED_TAMIL_HINTS = {
-    "engal", "ungal", "veetil", "veetla", "thanneer", "thaneer", "thanni",
-    "varavilai", "varavillai", "varavilla", "varala", "illai", "illa", "nandri",
+    "engal", "ungal", "veetil", "veetla", "vatil", "thanneer", "thaneer",
+    "tannir", "thanni", "varavilai", "varavillai", "varavilla", "varala",
+    "illai", "illa", "nandri", "bandri",
 }
 
 # Phrases Whisper is known to invent on silence / noise.
@@ -82,7 +83,7 @@ def _get_model():
         if _model is None:
             from faster_whisper import WhisperModel
             started = time.monotonic()
-            model_name = os.getenv("WHISPER_MODEL", "base")
+            model_name = os.getenv("WHISPER_MODEL", "small")
             _model = WhisperModel(
                 model_name,
                 device="cpu",
