@@ -356,6 +356,15 @@ def upload_audio():
 
     request_id = request.headers.get("X-Request-Id", "").strip()[:64] or None
 
+    # Drain the streamed request body before network/database work. Otherwise
+    # a long upload can fill the TCP receive window while find_existing waits
+    # on Supabase, blocking the ESP32's TLS writes (short clips may fit first).
+    try:
+        pcm = extract_pcm(request.get_data(cache=False))
+    except ValueError as exc:
+        return fail(400, str(exc), "failed")
+    log.info("audio upload body received: request=%s pcm_bytes=%d", request_id or "(none)", len(pcm))
+
     # Retry of a complaint that was already saved: answer again, do not duplicate.
     existing = find_existing(request_id)
     if existing:
@@ -363,10 +372,6 @@ def upload_audio():
         return success_reply(existing["tracking_id"], existing.get("category") or "Other",
                              reply_lang(existing.get("original_language") or "ta"), saved_translation_status(existing))
 
-    try:
-        pcm = extract_pcm(request.get_data(cache=False))
-    except ValueError as exc:
-        return fail(400, str(exc), "failed")
     if len(pcm) < SAMPLE_RATE * 2 // 2:        # under half a second
         return fail(422, "Heard nothing", "nospeech")
 
