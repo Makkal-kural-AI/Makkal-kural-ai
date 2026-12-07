@@ -9,9 +9,9 @@ process_complaint_audio(wav_bytes) pipeline
 3. Filter the result: drop segments Whisper itself flags as non-speech or
    low-confidence, repetition loops ("Bu da Bu da ..."), stock hallucinations
    and text written in the wrong script.
-4. Tamil: ask Whisper to translate the original audio to English first. If that
-   result is unusable, try external text translation within a bounded time
-   budget. If no good translation is available, keep the Tamil text with a
+4. Tamil: translate the Tamil-script transcript through bounded external text
+   translators first. Use Whisper audio translation only as a fallback. If no
+   good translation is available, keep the Tamil text with a
    "[Translation pending]" prefix rather than accepting transliteration.
 
 Returns None when the audio is not an acceptable complaint, otherwise
@@ -400,35 +400,55 @@ def process_complaint_audio(audio_bytes):
             return {"original": original, "english": original, "language": "en", "translated": True,
                     "translation_status": "english_input"}
 
-        # Tamil: preserve Whisper's transcript, but get English from the audio directly first.
+        # Tamil: translate the Tamil-script transcript first. Whisper's direct
+        # audio translation can produce fluent but unrelated English; only use
+        # it when the text translators cannot return a usable result.
         english = ""
         whisper_failure = "unusable"
-        try:
-            translated_audio, _ = _transcribe(model, path, "ta", "translate")
-            whisper_english = _clean_transcript(translated_audio, "en") or ""
-            if _good_english(whisper_english, original):
-                english = whisper_english
-                translation_status = "whisper"
-                log.info("using Whisper audio translation")
-            else:
-                whisper_failure = "transliteration" if _looks_like_romanized_tamil(whisper_english) else "unusable"
-                log.warning("Whisper audio translation was empty, transliterated, or invalid")
-        except Exception as exc:  # noqa: BLE001
-            whisper_failure = "error"
-            log.warning("Whisper translate failed: %s", type(exc).__name__)
+        translation_timed_out = False
+        transliteration_seen = False
+        translation_status = ""
+        tamil_script_source = _has_tamil(original)
 
-        # External translators are a bounded fallback only when Whisper's direct translation failed.
-        if not english:
+        # Text translation preserves the ASR transcript as the translation source,
+        # avoiding acceptance of a fluent-sounding audio-translation hallucination.
+        if tamil_script_source:
+            english, translation_timed_out, transliteration_seen, translation_status = _translate_text(original)
+            if english:
+                log.info("using %s translation of Tamil transcript", translation_status)
+
+        # Never substitute an unverified, fluent-sounding Whisper translation
+        # when we have a Tamil-script source. If both text translators fail,
+        # retain the original as pending rather than store unrelated English.
+        # Direct audio translation remains available for unrecovered Tanglish.
+        if not english and not tamil_script_source:
+            try:
+                translated_audio, _ = _transcribe(model, path, "ta", "translate")
+                whisper_english = _clean_transcript(translated_audio, "en") or ""
+                if _good_english(whisper_english, original):
+                    english = whisper_english
+                    translation_status = "whisper"
+                    log.info("using Whisper audio translation fallback")
+                else:
+                    whisper_failure = "transliteration" if _looks_like_romanized_tamil(whisper_english) else "unusable"
+                    log.warning("Whisper audio translation fallback was empty, transliterated, or invalid")
+            except Exception as exc:  # noqa: BLE001
+                whisper_failure = "error"
+                log.warning("Whisper translate failed: %s", type(exc).__name__)
+
+        # For Tanglish/Latin source text, try translating the transcript after
+        # direct audio translation. A Tamil-script source was already translated above.
+        if not english and not tamil_script_source:
             english, translation_timed_out, transliteration_seen, translation_status = _translate_text(original)
             if transliteration_seen:
                 log.warning("external translation returned likely Romanized Tamil")
-            if not english and translation_timed_out:
-                translation_status = "pending_external_timeout"
-                log.warning("saving Tamil transcript as pending after translation budget expired")
-            elif not english and (transliteration_seen or whisper_failure == "transliteration"):
-                translation_status = "pending_transliteration"
-            elif not english:
-                translation_status = "pending_whisper_error" if whisper_failure == "error" else "pending_untranslated"
+        if not english and translation_timed_out:
+            translation_status = "pending_external_timeout"
+            log.warning("saving Tamil transcript as pending after translation budget expired")
+        elif not english and (transliteration_seen or whisper_failure == "transliteration"):
+            translation_status = "pending_transliteration"
+        elif not english:
+            translation_status = "pending_whisper_error" if whisper_failure == "error" else "pending_untranslated"
         if english:
             return {"original": original, "english": english, "language": "ta", "translated": True,
                     "translation_status": translation_status}
