@@ -141,7 +141,14 @@ def save_complaint(payload: dict) -> bool:
             "created_at": _clean(payload.get("created_at"))
             or datetime.now(timezone.utc).isoformat(timespec="seconds"),
         }
-        for optional in ("source_id", "name", "village", "district"):
+        for optional in (
+            "source_id",
+            "name",
+            "village",
+            "district",
+            "description_original",
+            "original_language",
+        ):
             if payload.get(optional):
                 db_payload[optional] = payload[optional]
         client.table(TABLE_NAME).insert(db_payload).execute()
