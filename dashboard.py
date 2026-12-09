@@ -277,12 +277,20 @@ def normalise_record(row: dict) -> dict:
 
     status = _text(row.get("status"), "Pending")
     created = _parse_dt(row.get("created_at"))
+    raw_description = _text(row.get("description"), _text(row.get("complaint_text")))
+    translation_pending = raw_description.startswith(PENDING_PREFIX)
+    description = (
+        raw_description[len(PENDING_PREFIX):].strip()
+        if translation_pending
+        else raw_description
+    )
 
     return {
         **row,
         "_tracking_id": _text(row.get("tracking_id"), _text(row.get("id"), "N/A")),
         "_category": _text(row.get("category"), "Uncategorized"),
-        "_description": _text(row.get("description"), _text(row.get("complaint_text"))),
+        "_description": description,
+        "_translation_pending": translation_pending,
         "_description_original": _text(row.get("description_original")),
         "_status": status,
         "_bucket": status_bucket(status),
@@ -1407,7 +1415,7 @@ def prepare_for_saving(text: str, english: str) -> tuple[str, str | None, str]:
     english = (english or "").strip()
     if english and not _has_tamil(english) and not looks_tanglish(english):
         return english, original, language
-    return PENDING_PREFIX + original, original, language
+    raise ValueError("A reviewed English translation is required before saving this complaint.")
 
 
 def _save_original_text(tracking_id: str, original: str, language: str = "ta") -> bool:
@@ -1708,6 +1716,10 @@ def render_submit() -> None:
                 "The complaint was not translated. Please enter its English version "
                 "in the translation box before submitting."
             )
+        elif detect_language(description) != "en" and (
+            _has_tamil(english_version) or looks_tanglish(english_version)
+        ):
+            st.error("Please enter a clear English translation, not Tamil or Tanglish.")
         elif detect_language(description) != "en" and not st.session_state.get("mka_translation_reviewed", False):
             st.error("Please check that the English translation matches the Tamil/Tanglish complaint.")
         elif _looks_like_junk(description):
@@ -2152,22 +2164,15 @@ def _admin_table_html(records: list[dict]) -> str:
 def _render_update_form(selected: dict) -> None:
     tid = selected["_tracking_id"]
     raw_description = _text(selected.get("_description"))
-    translation_pending = raw_description.startswith(PENDING_PREFIX)
+    translation_pending = bool(selected.get("_translation_pending")) or raw_description.startswith(PENDING_PREFIX)
     description = (
         raw_description[len(PENDING_PREFIX):].strip()
-        if translation_pending
+        if raw_description.startswith(PENDING_PREFIX)
         else raw_description
     )
     original = _text(selected.get("_description_original"))
     same_as_original = " ".join(description.split()).casefold() == " ".join(original.split()).casefold()
     complaint_label = "Original complaint" if translation_pending else "Description"
-    pending_badge = (
-        '<span style="display:inline-block;margin:0 0 6px;padding:3px 8px;'
-        'border-radius:999px;background:#78350f;color:#fef3c7;font-size:12px;'
-        'font-weight:700">Translation pending</span>'
-        if translation_pending
-        else ""
-    )
     original_html = (
         f'<div style="font-size:13px;margin-top:6px;color:#cbd5e1">'
         f'<b>Original (Tamil / Tanglish):</b> {_esc(original)}</div>'
@@ -2184,7 +2189,7 @@ def _render_update_form(selected: dict) -> None:
         f'<div class="mka-card-head"><span>{_esc(tid)} · {_esc(selected["_category"])}</span>{_pill(selected)}</div>'
         f'<div style="font-size:13px;color:#cbd5e1"><b>Location:</b> {_esc(selected["_location"])} '
         f"&nbsp;·&nbsp; <b>Coordinates:</b> {_esc(coords)} &nbsp;·&nbsp; <b>Reported:</b> {_esc(_date_label(selected, True))}</div>"
-        f'<div style="font-size:14px;margin-top:8px;color:#f8fafc">{pending_badge}<br>'
+        f'<div style="font-size:14px;margin-top:8px;color:#f8fafc">'
         f'<b>{complaint_label}:</b> {_esc(description) or "No description provided."}</div>'
         + original_html
         + "</div>",
