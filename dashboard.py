@@ -10,10 +10,9 @@ This module only defines functions. Importing it never renders anything and it
 never calls st.set_page_config() — app.py owns the page configuration.
 
 Voice input (no paid API, no API key):
-1. Primary  — browser speech recognition via streamlit-mic-recorder
-                (Web Speech API, Tamil ta-IN / English en-IN).
-2. Backup   — local Whisper (openai-whisper package) running on this server
-                with st.audio_input(). No OpenAI API is ever called.
+1. Recommended — local faster-whisper running on this server with st.audio_input().
+2. Alternative — browser speech recognition, offered as a draft because quality
+                  varies by device and browser.
 """
 
 from __future__ import annotations
@@ -76,8 +75,8 @@ VOICE_LANGUAGES = {
     "தமிழ் / Tanglish": {"browser": "ta-IN", "whisper": "ta"},
     "English": {"browser": "en-IN", "whisper": "en"},
 }
-# Local Whisper model. "tiny" is the smallest multilingual model. It can be
-# changed with the optional WHISPER_MODEL setting (tiny, base or small).
+# Local faster-whisper model. base is the default; small uses more memory and
+# can improve recognition. Set WHISPER_MODEL to tiny, base or small.
 WHISPER_MODELS = ("tiny", "base", "small")
 MAX_AUDIO_BYTES = 15 * 1024 * 1024
 _WHISPER_LOCK = threading.Lock()  # the shared model is used by one request at a time
@@ -945,30 +944,45 @@ def _legend_html() -> str:
 # --------------------------------------------------------------------------
 
 
-def _append_description(text: str) -> None:
-    """Add recognised speech to the description without replacing existing text."""
+def _append_description(text: str, expected_language: str = "ta") -> None:
+    """Replace the previous voice draft while preserving separately typed text."""
     spoken = " ".join(_text(text).split())
     if not spoken:
         return
     existing = _text(st.session_state.get("mka_description"))
-    st.session_state["mka_description"] = f"{existing} {spoken}" if existing else spoken
+    previous_voice = _text(st.session_state.get("mka_last_voice_transcript"))
+    if previous_voice and previous_voice in existing:
+        existing = " ".join(existing.replace(previous_voice, " ").split())
+    st.session_state["mka_description"] = f"{existing} {spoken}".strip() if existing else spoken
+    st.session_state["mka_last_voice_transcript"] = spoken
+    st.session_state["mka_voice_transcript_present"] = True
+    st.session_state["mka_voice_expected_language"] = expected_language
+    st.session_state["mka_voice_review_revision"] = secrets.token_hex(4)
 
 
 def _whisper_model_name() -> str:
-    name = get_setting("WHISPER_MODEL", "tiny").lower()
-    return name if name in WHISPER_MODELS else "tiny"
+    # base is a better accuracy/speed balance for Tamil than tiny.
+    # Set WHISPER_MODEL=small on a server with enough memory for higher accuracy.
+    name = get_setting("WHISPER_MODEL", "base").lower()
+    return name if name in WHISPER_MODELS else "base"
 
 
 @st.cache_resource(show_spinner=False)
 def _load_whisper_model(name: str):
-    """Load the local Whisper model once per server process (CPU only).
+    """Load faster-whisper once per server process using CPU int8 inference."""
+    from faster_whisper import WhisperModel
 
-    The model weights are downloaded for free from the Whisper release files
-    the first time (the Dockerfile pre-downloads them at build time).
-    """
-    import whisper
-
-    return whisper.load_model(name, device="cpu")
+    compute_type = get_setting("WHISPER_COMPUTE_TYPE", "int8").lower()
+    try:
+        cpu_threads = max(1, int(get_setting("WHISPER_CPU_THREADS", "4")))
+    except ValueError:
+        cpu_threads = 4
+    return WhisperModel(
+        name,
+        device="cpu",
+        compute_type=compute_type,
+        cpu_threads=cpu_threads,
+    )
 
 
 def _transcribe_local_whisper(audio_file, whisper_lang: str) -> str | None:
@@ -990,9 +1004,9 @@ def _transcribe_local_whisper(audio_file, whisper_lang: str) -> str | None:
         return None
 
     try:
-        import whisper  # noqa: F401  (checks the package is installed)
+        import faster_whisper  # noqa: F401
     except ImportError:
-        st.error("Local Whisper is not installed on the server. Add 'openai-whisper' to requirements.txt.")
+        st.error("Local speech recognition is not installed. Add 'faster-whisper' to requirements.txt.")
         return None
 
     temp_path = None
@@ -1003,8 +1017,33 @@ def _transcribe_local_whisper(audio_file, whisper_lang: str) -> str | None:
                 handle.write(audio_bytes)
                 temp_path = handle.name
             with _WHISPER_LOCK:
-                result = model.transcribe(temp_path, language=whisper_lang, task="transcribe", fp16=False)
-        transcript = _text(result.get("text") if isinstance(result, dict) else "")
+                segment_iter, _info = model.transcribe(
+                    temp_path,
+                    language=whisper_lang,
+                    task="transcribe",
+                    beam_size=5,
+                    vad_filter=True,
+                    condition_on_previous_text=False,
+                    no_speech_threshold=0.6,
+                    log_prob_threshold=-1.0,
+                )
+                segments = list(segment_iter)
+        if segments:
+            speech_segments = [
+                segment for segment in segments
+                if float(segment.no_speech_prob) < 0.6
+            ]
+            if not speech_segments:
+                st.warning("Whisper could not find clear speech. Please record again in a quiet place.")
+                return None
+            avg_logprob = sum(
+                float(segment.avg_logprob) for segment in speech_segments
+            ) / len(speech_segments)
+            st.session_state["mka_voice_transcription_low_confidence"] = avg_logprob < -0.7
+        else:
+            st.warning("No speech was detected. Please record again or type your complaint.")
+            return None
+        transcript = _text(" ".join(segment.text.strip() for segment in speech_segments))
         if not transcript:
             st.warning("No speech was detected. Please record again or type your complaint.")
             return None
@@ -1037,43 +1076,49 @@ def _render_voice_input() -> None:
         )
         lang = VOICE_LANGUAGES[lang_label]
 
-        if speech_to_text is None:
-            st.warning(
-                "Browser voice input is not installed on the server (streamlit-mic-recorder). "
-                "You can use the recording option below or type your complaint."
-            )
-        else:
-            st.caption(
-                "Tap the microphone, allow microphone access if asked, speak, then tap Stop. "
-                "Your words are added to the Complaint Details box below."
-            )
-            spoken = speech_to_text(
-                language=lang["browser"],
-                start_prompt="🎙️ Tap to speak",
-                stop_prompt="⏹️ Listening… tap to stop",
-                just_once=True,
-                use_container_width=True,
-                key=f"mka_stt_{lang['browser']}",
-            )
-            if spoken:
-                _append_description(spoken)
-                st.success("Voice converted to text and added to Complaint Details below. You can edit it before submitting.")
+        st.caption(
+            "Recommended for Tamil/Tanglish: record a short, clear clip. The local Whisper transcript "
+            "is a draft; check and correct it in Complaint Details before submitting."
+        )
+        audio_file = st.audio_input("Record your complaint", key="mka_voice_audio")
+        if audio_file is not None:
+            signature = hashlib.sha256(audio_file.getvalue()).hexdigest() + lang["whisper"]
+            if st.session_state.get("mka_whisper_signature") != signature:
+                st.session_state["mka_whisper_signature"] = signature
+                st.session_state["mka_voice_transcription_low_confidence"] = False
+                transcript = _transcribe_local_whisper(audio_file, lang["whisper"])
+                if transcript:
+                    _append_description(transcript, lang["whisper"])
+                    if lang["whisper"] == "ta" and not _has_tamil(transcript) and not looks_tanglish(transcript):
+                        st.warning(
+                            "You selected Tamil/Tanglish, but the transcript looks like plain English. "
+                            "Check it carefully or record again."
+                        )
+                    if st.session_state.get("mka_voice_transcription_low_confidence"):
+                        st.warning("Whisper is unsure about some words. Replay the clip and correct the transcript.")
+                    st.success("Draft transcript added below. Review it before submitting.")
 
-        with st.expander("Voice not working? Record here and convert it on the server (local Whisper)"):
-            st.caption(
-                "Free local speech recognition (no API key). Tamil accuracy with the small model is limited, "
-                "so please check the text before submitting."
-            )
-            audio_file = st.audio_input("Record your complaint", key="mka_voice_audio")
-            if audio_file is not None:
-                # Streamlit reruns often; only transcribe each new recording once.
-                signature = hashlib.sha256(audio_file.getvalue()).hexdigest() + lang["whisper"]
-                if st.session_state.get("mka_whisper_signature") != signature:
-                    st.session_state["mka_whisper_signature"] = signature
-                    transcript = _transcribe_local_whisper(audio_file, lang["whisper"])
-                    if transcript:
-                        _append_description(transcript)
-                        st.success("Recording converted to text and added to Complaint Details below.")
+        with st.expander("Alternative: quick browser speech recognition (may be less accurate)"):
+            if speech_to_text is None:
+                st.info("Browser speech recognition is unavailable. Use the recording above or type the complaint.")
+            else:
+                st.caption("Use this for a quick draft. Browser recognition quality varies by device and browser.")
+                spoken = speech_to_text(
+                    language=lang["browser"],
+                    start_prompt="🎙️ Tap to speak",
+                    stop_prompt="⏹️ Listening… tap to stop",
+                    just_once=True,
+                    use_container_width=True,
+                    key=f"mka_stt_{lang['browser']}",
+                )
+                if spoken:
+                    _append_description(spoken, lang["whisper"])
+                    if lang["whisper"] == "ta" and not _has_tamil(spoken) and not looks_tanglish(spoken):
+                        st.warning(
+                            "You selected Tamil/Tanglish, but the transcript looks like plain English. "
+                            "Check it carefully or record again."
+                        )
+                    st.success("Draft transcript added below. Review and correct it before submitting.")
 
 
 # --------------------------------------------------------------------------
@@ -1120,7 +1165,9 @@ def _chunk_text(text: str, limit: int = 450) -> list[str]:
 
 
 def _src_lang(text: str) -> str:
-    return "ta" if _has_tamil(text) else "auto"
+    # Tanglish uses Latin letters but is still Tamil; don't ask translators to
+    # guess its source language.
+    return "ta" if _has_tamil(text) or looks_tanglish(text) else "auto"
 
 
 def _tr_google(text: str) -> str:
@@ -1261,11 +1308,14 @@ _STRONG = {
     "irukkirathu", "thanni", "thanneer", "kuppai", "saakadai", "sakkadai",
     "romba", "pannunga", "pannala", "eriyala", "eriyavillai",
     "odanju", "udanju", "aaguthu", "aagudhu", "pakkathula", "enga", "engal",
+    "minvilakku", "theruvila", "theruvil", "thannila", "thanniya",
+    "illama", "illaama", "kudineer", "saalai", "kuppaiya",
 }
 # These can also be parts of names, so two different ones are needed.
 _WEEK = {
     "theru", "veedu", "veetla", "naal", "naala", "vilakku", "mosama",
     "pochu", "aachu", "seri", "la", "oru", "rendu", "moonu", "vandi",
+    "enga", "engal", "inga", "anga", "pakkam", "seyyunga",
 }
 
 
@@ -1298,6 +1348,7 @@ def render_english_review(text: str, translate) -> str:
     """
     source = (text or "").strip()
     if not source or detect_language(source) == "en":
+        st.session_state["mka_translation_reviewed"] = True
         return ""
 
     # One box per source text, so a changed complaint gets a fresh translation.
@@ -1316,6 +1367,17 @@ def render_english_review(text: str, translate) -> str:
         "🌐 English version (this is what gets saved; correct it if needed)",
         key=key,
     ).strip()
+    if english:
+        review_signature = hashlib.sha256(
+            (source + "\0" + english).encode("utf-8")
+        ).hexdigest()[:16]
+        reviewed = st.checkbox(
+            "I checked that the English version matches the Tamil/Tanglish complaint.",
+            key="mka_translation_review_" + review_signature,
+        )
+        st.session_state["mka_translation_reviewed"] = reviewed
+    else:
+        st.session_state["mka_translation_reviewed"] = False
 
     err = st.session_state.get("mka_translate_error")
     if english and err:
@@ -1343,7 +1405,7 @@ def prepare_for_saving(text: str, english: str) -> tuple[str, str | None, str]:
         return original, None, language
 
     english = (english or "").strip()
-    if english and not _has_tamil(english):
+    if english and not _has_tamil(english) and not looks_tanglish(english):
         return english, original, language
     return PENDING_PREFIX + original, original, language
 
@@ -1460,6 +1522,14 @@ def render_submit() -> None:
         st.session_state["mka_location_name"] = ""
         st.session_state["mka_district"] = DISTRICT_PLACEHOLDER
         st.session_state["mka_category"] = AUTO_CATEGORY
+        for key in (
+            "mka_last_voice_transcript",
+            "mka_voice_transcript_present",
+            "mka_voice_expected_language",
+            "mka_voice_review_revision",
+            "mka_voice_transcription_low_confidence",
+        ):
+            st.session_state.pop(key, None)
     st.session_state.setdefault("mka_description", "")
     st.session_state.setdefault("mka_location_name", "")
 
@@ -1592,6 +1662,26 @@ def render_submit() -> None:
         "Press Ctrl+Enter or click outside the box to see the detected category.",
     )
     st.caption("எழுதி முடித்ததும் பெட்டிக்கு வெளியே தொடவும் — Category தானாக மாறும். / Tap outside the box when done; the category updates.")
+    voice_transcript_present = bool(st.session_state.get("mka_voice_transcript_present"))
+    voice_reviewed = True
+    if voice_transcript_present:
+        expected_language = st.session_state.get("mka_voice_expected_language", "ta")
+        if expected_language == "ta" and not _has_tamil(description) and not looks_tanglish(description):
+            st.warning(
+                "Tamil/Tanglish was selected, but this draft looks like plain English. "
+                "Replay the recording and correct the words if they do not match."
+            )
+        voice_signature = hashlib.sha256(description.encode("utf-8")).hexdigest()[:12]
+        voice_review_key = (
+            "mka_voice_review_"
+            + st.session_state.get("mka_voice_review_revision", "new")
+            + "_"
+            + voice_signature
+        )
+        voice_reviewed = st.checkbox(
+            "I replayed the recording and corrected the transcript so it matches what I said.",
+            key=voice_review_key,
+        )
     english_version = render_english_review(description, _translate_to_english)
 
     # Live preview of the category (updates as soon as the complaint text is entered).
@@ -1611,11 +1701,15 @@ def render_submit() -> None:
             st.error("Village / Area Name is required. Please enter your village, town or area.")
         elif not description.strip():
             st.error("Please provide complaint details using voice or text.")
+        elif voice_transcript_present and not voice_reviewed:
+            st.error("Please replay and check the voice transcript before submitting.")
         elif detect_language(description) != "en" and not english_version.strip():
             st.error(
                 "The complaint was not translated. Please enter its English version "
                 "in the translation box before submitting."
             )
+        elif detect_language(description) != "en" and not st.session_state.get("mka_translation_reviewed", False):
+            st.error("Please check that the English translation matches the Tamil/Tanglish complaint.")
         elif _looks_like_junk(description):
             st.error(
                 "புகார் தெளிவாக இல்லை. தயவுசெய்து மீண்டும் தெளிவாகச் சொல்லுங்கள் அல்லது எழுதுங்கள். / "
