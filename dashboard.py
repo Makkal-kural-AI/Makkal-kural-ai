@@ -1167,29 +1167,46 @@ def _tr_deep_translator(text: str) -> str:
 
 # ---- Offline fallback: rough English for the most common complaints ----
 _TOPICS = [
-    (("குடிநீர்", "kudineer", "drinking water"), "Drinking water"),
-    (("தண்ணி", "தண்ணீர்", "thanni", "thanneer", "water"), "Water"),
-    (("மின்சாரம்", "கரண்ட்", "கரெண்ட்", "current", "power"), "Electricity"),
-    (("ரோடு", "சாலை", "road", "குழி", "pallam", "பள்ளம்"), "Road"),
-    (("குப்பை", "kuppai", "garbage"), "Garbage collection"),
-    (("சாக்கடை", "கழிவுநீர்", "drain", "sakkadai", "saakadai"), "Drainage / sewage"),
-    (("விளக்கு", "vilakku", "street light", "light"), "Street light"),
-    (("பேருந்து", "பஸ்", "bus"), "Bus service"),
-    (("மருத்துவ", "ஆஸ்பத்திரி", "hospital"), "Hospital / healthcare"),
+    (("\u0b95\u0bc1\u0b9f\u0bbf\u0ba8\u0bc0\u0bb0\u0bcd", "kudineer", "drinking water"), "Drinking water"),
+    (("\u0ba4\u0ba3\u0bcd\u0ba3\u0bbf", "\u0ba4\u0ba3\u0bcd\u0ba3\u0bc0\u0bb0\u0bcd", "thanni", "thanneer", "water"), "Water"),
+    (("\u0bae\u0bbf\u0ba9\u0bcd\u0b9a\u0bbe\u0bb0\u0bae\u0bcd", "\u0b95\u0bb0\u0ba3\u0bcd\u0b9f\u0bcd", "\u0b95\u0bb0\u0bc6\u0ba3\u0bcd\u0b9f\u0bcd", "current", "power"), "Electricity"),
+    (("\u0bb0\u0bcb\u0b9f\u0bc1", "\u0b9a\u0bbe\u0bb2\u0bc8", "road", "\u0b95\u0bc1\u0bb4\u0bbf", "pallam", "\u0baa\u0bb3\u0bcd\u0bb3\u0bae\u0bcd"), "Road"),
+    (("\u0b95\u0bc1\u0baa\u0bcd\u0baa\u0bc8", "kuppai", "garbage"), "Garbage collection"),
+    (("\u0b9a\u0bbe\u0b95\u0bcd\u0b95\u0b9f\u0bc8", "\u0b95\u0bb4\u0bbf\u0bb5\u0bc1\u0ba8\u0bc0\u0bb0\u0bcd", "drain", "sakkadai", "saakadai"), "Drainage / sewage"),
+    (("\u0bae\u0bbf\u0ba9\u0bcd\u0bb5\u0bbf\u0bb3\u0b95\u0bcd\u0b95\u0bc1", "\u0bb5\u0bbf\u0bb3\u0b95\u0bcd\u0b95\u0bc1", "vilakku", "street light", "light"), "Street light"),
+    (("\u0baa\u0bc7\u0bb0\u0bc1\u0ba8\u0bcd\u0ba4\u0bc1", "\u0baa\u0bb8\u0bcd", "bus"), "Bus service"),
+    (("\u0bae\u0bb0\u0bc1\u0ba4\u0bcd\u0ba4\u0bc1\u0bb5", "\u0b86\u0bb8\u0bcd\u0baa\u0ba4\u0bcd\u0ba4\u0bbf\u0bb0\u0bbf", "hospital"), "Hospital / healthcare"),
 ]
 _PROBLEMS = [
-    (("வரல", "வரலை", "வரவில்லை", "varala", "varla", "varavillai"), "is not coming"),
-    (("இல்ல", "இல்லை", "illa", "illai"), "is not available"),
-    (("உடைஞ்சு", "உடைந்த", "odanju", "udanju"), "is broken"),
-    (("தேங்கி", "நிரம்பி", "overflow"), "is overflowing / stagnating"),
-    (("எரியல", "எரியவில்லை", "eriyala", "eriyavillai"), "is not working"),
-    (("மோசம்", "mosama", "bad"), "is in very bad condition"),
+    (("\u0bb5\u0bb0\u0bb2", "\u0bb5\u0bb0\u0bb2\u0bc8", "\u0bb5\u0bb0\u0bb5\u0bbf\u0bb2\u0bcd\u0bb2\u0bc8", "varala", "varla", "varavillai"), "is not coming"),
+    (("\u0b87\u0bb2\u0bcd\u0bb2", "\u0b87\u0bb2\u0bcd\u0bb2\u0bc8", "illa", "illai"), "is not available"),
+    (("\u0b89\u0b9f\u0bc8\u0b9e\u0bcd\u0b9a\u0bc1", "\u0b89\u0b9f\u0bc8\u0ba8\u0bcd\u0ba4", "odanju", "udanju"), "is broken"),
+    (("\u0ba4\u0bc7\u0b99\u0bcd\u0b95\u0bbf", "\u0ba8\u0bbf\u0bb0\u0bae\u0bcd\u0baa\u0bbf", "overflow"), "is overflowing / stagnating"),
+    (("\u0b8e\u0bb0\u0bbf\u0baf\u0bb2", "\u0b8e\u0bb0\u0bbf\u0baf\u0bb5\u0bbf\u0bb2\u0bcd\u0bb2\u0bc8", "eriyala", "eriyavillai"), "is not working"),
+    (("\u0bae\u0bcb\u0b9a\u0bae\u0bcd", "mosama", "bad"), "is in very bad condition"),
 ]
 
 
 def _rule_based_translation(text: str) -> str | None:
     """Very rough offline English for common complaints; None if nothing matches."""
     low = _text(text).casefold()
+    # Handle a frequent Tamil streetlight complaint when online translators
+    # are unavailable or speech recognition slightly garbles the verb.
+    compact = re.sub(r"[^\w]", "", low)
+    light_term = "\u0bae\u0bbf\u0ba9\u0bcd\u0bb5\u0bbf\u0bb3\u0b95\u0bcd\u0b95\u0bc1"
+    failure_terms = (
+        "\u0bb0\u0bc7\u0bb7\u0bcd\u0bb5\u0bbf\u0bb2\u0bcd\u0bb2\u0bc8",
+        "\u0b8e\u0bb0\u0bbf\u0baf\u0bb5\u0bbf\u0bb2\u0bcd\u0bb2\u0bc8",
+        "\u0b8e\u0bb0\u0bbf\u0baf\u0bb2",
+        "\u0b87\u0baf\u0b99\u0bcd\u0b95\u0bb5\u0bbf\u0bb2\u0bcd\u0bb2\u0bc8",
+        "\u0bb5\u0bc7\u0bb2\u0bc8\u0b9a\u0bc6\u0baf\u0bcd\u0baf\u0bb5\u0bbf\u0bb2\u0bcd\u0bb2\u0bc8",
+    )
+    if light_term in compact and any(term in compact for term in failure_terms):
+        translated = "The street light on our street is not working."
+        if "\u0ba8\u0ba9\u0bcd\u0bb1\u0bbf" in compact:
+            translated += " Thank you."
+        return translated
+
     topic = next((name for keys, name in _TOPICS if any(k in low for k in keys)), None)
     problem = next((name for keys, name in _PROBLEMS if any(k in low for k in keys)), None)
     if not topic:
@@ -1226,6 +1243,8 @@ def _translate_to_english(text: str) -> str | None:
         return None
     try:
         result = _translate_cached(cleaned)
+        if not is_good_english(result, cleaned):
+            raise RuntimeError("translation service returned unclear or untranslated text")
         st.session_state.pop("mka_translate_error", None)
         return result
     except Exception as exc:
@@ -1304,8 +1323,8 @@ def render_english_review(text: str, translate) -> str:
         st.caption(f"Reason: {err}")
     if not english:
         st.warning(
-            "Automatic translation did not work. Type the English here, or submit "
-            "now and the complaint will be marked as translation pending."
+            "Automatic translation did not work. Enter the English translation here "
+            "before submitting so the complaint is recorded clearly."
         )
         if err:
             st.caption(f"Reason: {err}")
@@ -1592,6 +1611,11 @@ def render_submit() -> None:
             st.error("Village / Area Name is required. Please enter your village, town or area.")
         elif not description.strip():
             st.error("Please provide complaint details using voice or text.")
+        elif detect_language(description) != "en" and not english_version.strip():
+            st.error(
+                "The complaint was not translated. Please enter its English version "
+                "in the translation box before submitting."
+            )
         elif _looks_like_junk(description):
             st.error(
                 "புகார் தெளிவாக இல்லை. தயவுசெய்து மீண்டும் தெளிவாகச் சொல்லுங்கள் அல்லது எழுதுங்கள். / "
