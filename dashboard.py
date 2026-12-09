@@ -2045,6 +2045,8 @@ def _admin_table_html(records: list[dict]) -> str:
     body = []
     for r in records:
         description = r["_description"]
+        if description.startswith(PENDING_PREFIX):
+            description = description[len(PENDING_PREFIX):].strip()
         body.append(
             f'<tr><td class="id">{_esc(r["_tracking_id"])}</td><td>{_esc(r["_category"])}</td>'
             f'<td title="{_esc(" ".join(description.split()))}">{_esc(_shorten(description, 80)) or "—"}</td>'
@@ -2055,6 +2057,29 @@ def _admin_table_html(records: list[dict]) -> str:
 
 def _render_update_form(selected: dict) -> None:
     tid = selected["_tracking_id"]
+    raw_description = _text(selected.get("_description"))
+    translation_pending = raw_description.startswith(PENDING_PREFIX)
+    description = (
+        raw_description[len(PENDING_PREFIX):].strip()
+        if translation_pending
+        else raw_description
+    )
+    original = _text(selected.get("_description_original"))
+    same_as_original = " ".join(description.split()).casefold() == " ".join(original.split()).casefold()
+    complaint_label = "Original complaint" if translation_pending else "Description"
+    pending_badge = (
+        '<span style="display:inline-block;margin:0 0 6px;padding:3px 8px;'
+        'border-radius:999px;background:#78350f;color:#fef3c7;font-size:12px;'
+        'font-weight:700">Translation pending</span>'
+        if translation_pending
+        else ""
+    )
+    original_html = (
+        f'<div style="font-size:13px;margin-top:6px;color:#cbd5e1">'
+        f'<b>Original (Tamil / Tanglish):</b> {_esc(original)}</div>'
+        if original and not same_as_original
+        else ""
+    )
     coords = (
         f'{selected["_latitude"]:.5f}, {selected["_longitude"]:.5f}'
         if selected["_latitude"] is not None and selected["_longitude"] is not None
@@ -2065,12 +2090,9 @@ def _render_update_form(selected: dict) -> None:
         f'<div class="mka-card-head"><span>{_esc(tid)} · {_esc(selected["_category"])}</span>{_pill(selected)}</div>'
         f'<div style="font-size:13px;color:#cbd5e1"><b>Location:</b> {_esc(selected["_location"])} '
         f"&nbsp;·&nbsp; <b>Coordinates:</b> {_esc(coords)} &nbsp;·&nbsp; <b>Reported:</b> {_esc(_date_label(selected, True))}</div>"
-        f'<div style="font-size:14px;margin-top:8px;color:#f8fafc">{_esc(selected["_description"]) or "No description provided."}</div>'
-        + (
-            f'<div style="font-size:13px;margin-top:6px;color:#cbd5e1"><b>Original (Tamil / Tanglish):</b> {_esc(selected["_description_original"])}</div>'
-            if selected.get("_description_original")
-            else ""
-        )
+        f'<div style="font-size:14px;margin-top:8px;color:#f8fafc">{pending_badge}<br>'
+        f'<b>{complaint_label}:</b> {_esc(description) or "No description provided."}</div>'
+        + original_html
         + "</div>",
         unsafe_allow_html=True,
     )
