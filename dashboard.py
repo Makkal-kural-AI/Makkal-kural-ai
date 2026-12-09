@@ -1433,6 +1433,28 @@ def _save_original_text(tracking_id: str, original: str, language: str = "ta") -
         return False
 
 
+def _save_english_translation(
+    tracking_id: str, english: str, original: str, language: str
+) -> bool:
+    """Save an admin-reviewed English translation and retain the source text."""
+    try:
+        client = _database.get_supabase_client()
+        if client is None:
+            return False
+        table = getattr(_database, "TABLE_NAME", "complaints")
+        client.table(table).update(
+            {
+                "description": english,
+                "complaint_text": english,
+                "description_original": original,
+                "original_language": language,
+            }
+        ).eq("tracking_id", tracking_id).execute()
+        return True
+    except Exception:
+        return False
+
+
 def _detect_category(description: str, english: str = "") -> str | None:
     """Preview of the category that Auto-detect will pick (same order as on submit).
 
@@ -1766,8 +1788,10 @@ def render_submit() -> None:
                 "longitude": final_lon,
                 "status": "Submitted",
             }
+            if original_for_db:
+                payload["description_original"] = original_for_db
+                payload["original_language"] = language
             if save_complaint(payload):
-                # Only the English text is stored; the Tamil / Tanglish original is not saved separately.
                 st.session_state.pop("mka_submit_warning", None)
                 coord_msg = (
                     f" · Coordinates: {final_lat:.4f}, {final_lon:.4f}"
@@ -2171,6 +2195,11 @@ def _render_update_form(selected: dict) -> None:
         else raw_description
     )
     original = _text(selected.get("_description_original"))
+    if translation_pending and not original:
+        original = description
+    if translation_pending and original:
+        description = original
+
     same_as_original = " ".join(description.split()).casefold() == " ".join(original.split()).casefold()
     complaint_label = "Original complaint" if translation_pending else "Description"
     original_html = (
@@ -2195,6 +2224,50 @@ def _render_update_form(selected: dict) -> None:
         + "</div>",
         unsafe_allow_html=True,
     )
+
+    if translation_pending:
+        candidate_key = f"mka_admin_translation_candidate_{tid}"
+        english_key = f"mka_admin_translation_text_{tid}"
+        if candidate_key not in st.session_state:
+            with st.spinner("Preparing an English translation..."):
+                st.session_state[candidate_key] = _translate_to_english(original) or ""
+        if english_key not in st.session_state:
+            st.session_state[english_key] = st.session_state[candidate_key]
+
+        english_translation = st.text_area(
+            "English translation",
+            key=english_key,
+            help="Check this wording against the original complaint. Edit it if needed.",
+        ).strip()
+        if not english_translation:
+            st.info("No English wording was available automatically. Enter the translation here.")
+        else:
+            review_key = "mka_admin_translation_review_" + hashlib.sha256(
+                (tid + "\0" + original + "\0" + english_translation).encode("utf-8")
+            ).hexdigest()[:16]
+            reviewed = st.checkbox(
+                "I checked that this English translation matches the original complaint.",
+                key=review_key,
+            )
+            if st.button(
+                "Save English translation",
+                type="primary",
+                key=f"mka_save_translation_{tid}",
+            ):
+                if _has_tamil(english_translation) or looks_tanglish(english_translation):
+                    st.error("Please enter a clear English translation.")
+                elif not reviewed:
+                    st.error("Please review the English translation before saving it.")
+                elif _save_english_translation(
+                    tid,
+                    english_translation,
+                    original,
+                    _text(selected.get("original_language"), detect_language(original)),
+                ):
+                    st.success("English translation saved.")
+                    st.rerun()
+                else:
+                    st.error("Could not save the translation. Check that the complaints table has the original-language columns.")
 
     options = list(STATUSES)
     if selected["_status"] not in options:
